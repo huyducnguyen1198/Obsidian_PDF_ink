@@ -1,11 +1,4 @@
-import {
-	IncompatibleInkVersionError,
-	InkDocument,
-	InkPages,
-	mergeInk,
-	parseInk,
-	serializeInk,
-} from './model';
+import { IncompatibleInkVersionError, InkData, InkDocument, mergeInk, parseInk, serializeInk, SyncBase } from './model';
 
 /** Minimal text-file access, so the store can run inside Obsidian or a test. */
 export interface TextStorage {
@@ -15,7 +8,7 @@ export interface TextStorage {
 }
 
 export interface InkStoreCallbacks {
-	/** Called when strokes changed because of an edit that came from disk (another device). */
+	/** Called when ink changed because of an edit that came from disk (another device). */
 	onRemoteChange(): void;
 	onError(error: unknown): void;
 }
@@ -30,8 +23,8 @@ export interface InkStoreCallbacks {
 export class InkStore {
 	/** Exact text of the file at our last successful read/write (null = no file). */
 	private lastText: string | null = null;
-	/** Stroke ids at our last successful sync — the merge base. */
-	private baseIds = new Set<string>();
+	/** Ids at our last successful sync: the merge base. */
+	private base: SyncBase = { strokes: new Set(), pages: new Set() };
 	private savedRevision = 0;
 	private queue: Promise<void> = Promise.resolve();
 	private readOnly = false;
@@ -71,7 +64,7 @@ export class InkStore {
 
 		let diskCorrupt = false;
 		if (disk !== null && disk !== this.lastText) {
-			let remote: InkPages | null = null;
+			let remote: InkData | null = null;
 			try {
 				remote = parseInk(disk);
 			} catch (err) {
@@ -82,13 +75,13 @@ export class InkStore {
 				diskCorrupt = true;
 			}
 			if (remote) {
-				this.doc.replaceAll(mergeInk(this.baseIds, this.doc.pages, remote));
+				this.doc.replaceAll(mergeInk(this.base, this.doc.data(), remote));
 				this.callbacks.onRemoteChange();
 			}
 		}
 
-		const text = serializeInk(this.doc.pages);
-		const ids = this.doc.allIds();
+		const text = serializeInk(this.doc.data());
+		const ids = this.doc.ids();
 		const revision = this.doc.revision;
 
 		if (text === disk) {
@@ -97,10 +90,10 @@ export class InkStore {
 		}
 		if (!this.dirty) {
 			// Nothing of ours to persist. If the file only differs in formatting
-			// (e.g. edited by hand), adopt it as the new base without rewriting it.
+			// (e.g. edited by hand, or an older format version), adopt it as the base.
 			if (disk !== null && !diskCorrupt) {
 				this.lastText = disk;
-				this.baseIds = ids;
+				this.base = ids;
 			}
 			return;
 		}
@@ -117,9 +110,9 @@ export class InkStore {
 		this.markSynced(text, ids, revision);
 	}
 
-	private markSynced(text: string | null, ids: Set<string>, revision: number): void {
+	private markSynced(text: string | null, ids: SyncBase, revision: number): void {
 		this.lastText = text;
-		this.baseIds = ids;
+		this.base = ids;
 		this.savedRevision = revision;
 	}
 }

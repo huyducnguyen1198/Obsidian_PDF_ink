@@ -1,10 +1,42 @@
-import { eraserHitsStroke } from '../geometry';
+import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
-import { InkDocument, InkStroke, InkTool, newStrokeId, RemovedStroke, round2 } from '../model';
-import { PALETTES, ToolId, ToolPrefs, WIDTHS } from '../prefs';
+import { Change, ChangeEffect, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
+import { insertionPoint, PageEntry, pageOrder } from '../pages';
+import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs, WIDTHS } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
 import { InkStore, TextStorage } from '../store';
-import { IconFn, Toolbar } from './toolbar';
+import { drawTemplate, TEMPLATE_LABELS } from '../templates';
+import { IconFn, Popover, StyleControls, ToolButtons } from './controls';
+import { OutlineItem, Sidebar } from './sidebar';
+import { isSafeUrl, loadLinks, removeTextLayer, renderTextLayer, resolveDest, textLayerSupported } from './text';
+import { Toolbar } from './toolbar';
+import { ERASER_RADIUS_PX, EraserHandler } from './tools/eraser';
+import { InkHandler } from './tools/ink';
+import { LaserHandler } from './tools/laser';
+import { LassoHandler } from './tools/lasso';
+import type { EditorContext, LinkArea, LiveDraw, PagePoint, PageSlot, ToolHandler } from './types';
+
+/** Gesture switches, read live so changes apply immediately. */
+export interface EditorSettings {
+	/** Two-finger tap = undo, three-finger tap = redo. */
+	twoFingerUndo: boolean;
+	/** One-finger tap on the page switches between the current tool and the eraser. */
+	fingerTapToggle: boolean;
+	/** Hold the Pencil still where it touched down to open the tool palette. */
+	holdPalette: boolean;
+	/** Hold the Pencil still at the end of a stroke to snap it to a shape. */
+	holdShapes: boolean;
+	/** Scribble back and forth over ink with the pen to erase it. */
+	scribbleErase: boolean;
+}
+
+export const GESTURES: { key: keyof EditorSettings; label: string; desc: string }[] = [
+	{ key: 'holdPalette', label: 'Hold Pencil → tool palette', desc: 'Hold the Pencil still on the page for half a second.' },
+	{ key: 'scribbleErase', label: 'Scribble to erase', desc: 'Scribble back and forth over writing with the pen.' },
+	{ key: 'holdShapes', label: 'Hold to snap shapes', desc: 'Pause at the end of a line, circle or box to straighten it.' },
+	{ key: 'twoFingerUndo', label: 'Two-finger tap → undo', desc: 'Three-finger tap redoes.' },
+	{ key: 'fingerTapToggle', label: 'One-finger tap → eraser', desc: 'Tap with a finger to switch between your pen and the eraser.' },
+];
 
 /** Everything the editor needs from its host (Obsidian, or a test page). */
 export interface EditorHost {
@@ -17,49 +49,43 @@ export interface EditorHost {
 	notify(message: string): void;
 	prefs: ToolPrefs;
 	savePrefs(prefs: ToolPrefs): void;
-	twoFingerUndo: boolean;
-	/** True on iPad/iPhone: Apple Pencil input is read from touch events. */
+	settings: EditorSettings;
+	saveSettings(): void;
+	/** True on iPad/iPhone (smaller canvas memory budget). */
 	isIOS: boolean;
 	/** Called when the visible page changes (to persist the reading position). */
 	onPageChange?(page: number): void;
-}
-
-interface PageSlot {
-	index: number;
-	/** Page size in PDF points (scale 1). */
-	w: number;
-	h: number;
-	sizeKnown: boolean;
-	el: HTMLDivElement;
-	pdfCanvas: HTMLCanvasElement | null;
-	inkCanvas: HTMLCanvasElement | null;
-	/** Scale the PDF canvas was rendered at (0 = not rendered). */
-	pdfScale: number;
-	near: boolean;
-	task: { cancel(): void } | null;
+	openUrl(url: string): void;
 }
 
 interface ActiveInput {
 	source: 'touch' | 'pointer';
 	pointerType: string;
 	id: number;
+	handler: ToolHandler;
 	slot: PageSlot;
-	rect: DOMRect;
-	tool: ToolId;
-	color: string;
-	width: number;
-	pts: number[];
+	last: PagePoint;
 	lastX: number;
 	lastY: number;
-	erased: RemovedStroke[];
+	anchorX: number;
+	anchorY: number;
+	travel: number;
+	holdTimer: number;
 }
 
 const PAGE_GAP = 16;
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 6;
-const ERASER_RADIUS_PX = 10;
 const SAVE_DEBOUNCE_MS = 800;
 const SAVE_MAX_WAIT_MS = 5000;
+const HOLD_MS = 500;
+const HOLD_TOLERANCE_PX = 4;
+const PALETTE_MAX_TRAVEL_PX = 6;
+const TAP_MAX_MS = 300;
+const TAP_MAX_MOVE_PX = 12;
+/** Tools you dip into and come back from: tapping them again returns to the pen. */
+const TEMPORARY_TOOLS: ToolId[] = ['eraser', 'lasso', 'laser', 'text'];
+const ALL_PALETTE_COLORS = [...PALETTES.pen, ...PALETTES.highlighter];
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -73,9 +99,14 @@ function isStylus(t: Touch): boolean {
 	return (t as Touch & { touchType?: string }).touchType === 'stylus';
 }
 
+function isPalm(t: Touch): boolean {
+	const r = (t as Touch & { radiusX?: number }).radiusX;
+	return typeof r === 'number' && r > 30;
+}
+
 /**
- * A PDF with an ink layer: scrollable pages, Apple Pencil / mouse drawing,
- * stroke eraser, undo/redo, zoom, and auto-save to a sidecar JSON file.
+ * A PDF with an ink layer: scrollable pages (plus pages you add), Apple Pencil /
+ * mouse tools, undo/redo, zoom, thumbnails, and auto-save to a sidecar JSON file.
  */
 export class PdfInkEditor {
 	private readonly root: HTMLDivElement;
@@ -84,26 +115,27 @@ export class PdfInkEditor {
 	private readonly pagesEl: HTMLDivElement;
 	private readonly live: HTMLCanvasElement;
 	private readonly indicator: HTMLDivElement;
+	private readonly toastEl: HTMLDivElement;
 	private readonly toolbar: Toolbar;
+	private readonly sidebar: Sidebar;
 
 	private readonly doc = new InkDocument();
 	private readonly history = new History();
 	private readonly store: InkStore;
-	private prefs: ToolPrefs;
+	private readonly prefs: ToolPrefs;
+	private readonly handlers: Record<ToolId, ToolHandler | null>;
 
 	private pdf: any = null;
+	private pdfSizes: { w: number; h: number; known: boolean }[] = [];
 	private slots: PageSlot[] = [];
-	/**
-	 * CSS px per PDF point for a page as wide as the first page. Every page is
-	 * shown at the same width (like a notebook), so each page has its own scale:
-	 * see scaleOf().
-	 */
+	private slotMap = new Map<string, PageSlot>();
 	private zoom = 1;
 	private refWidth = 1;
 	private fitMode: 'width' | 'custom' = 'width';
 	private observer: IntersectionObserver | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private rendering = false;
+	private textRendering = false;
 	private rerenderTimer = 0;
 	private closed = false;
 
@@ -111,13 +143,18 @@ export class PdfInkEditor {
 	private stylusSeen = false;
 	private liveFrame = 0;
 	private liveDpr = 1;
-	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean } | null = null;
+	private hover: { slot: PageSlot; clientX: number; clientY: number } | null = null;
+	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean; x: number; y: number } | null = null;
 	private fingers = new Map<number, [number, number]>();
 	private pinch: { startZoom: number; scale: number; x: number; y: number } | null = null;
+	private palette: Popover | null = null;
+	private menu: Popover | null = null;
+	private lastScrollAt = 0;
+	private toastTimer = 0;
 
 	private saveTimer = 0;
 	private firstDirtyAt = 0;
-	private currentPage = 0;
+	private currentKey: string | null = null;
 	private scrollFrame = 0;
 	private cleanup: (() => void)[] = [];
 
@@ -128,20 +165,78 @@ export class PdfInkEditor {
 			setTool: (t) => this.setTool(t),
 			setColor: (c) => this.setStyle({ color: c }),
 			setSize: (i) => this.setStyle({ size: i }),
+			setEraserMode: (m) => this.setEraserMode(m),
 			undo: () => this.undo(),
 			redo: () => this.redo(),
 			zoomOut: () => this.zoomBy(1 / 1.25),
 			zoomIn: () => this.zoomBy(1.25),
 			fitWidth: () => this.fitWidth(),
+			toggleSidebar: () => this.toggleSidebar(),
+			openPageMenu: (anchor) => this.openPageMenu(anchor),
+			openGestureMenu: (anchor) => this.openGestureMenu(anchor),
+			highlightSelection: () => this.highlightSelection(),
+			copySelection: () => void this.copySelection(),
 		});
 		this.stage = this.root.createDiv({ cls: 'pdf-ink-stage' });
 		this.scroller = this.stage.createDiv({ cls: 'pdf-ink-scroller' });
 		this.pagesEl = this.scroller.createDiv({ cls: 'pdf-ink-pages' });
 		this.live = this.stage.createEl('canvas', { cls: 'pdf-ink-live' });
 		this.indicator = this.stage.createDiv({ cls: 'pdf-ink-indicator' });
+		this.toastEl = this.stage.createDiv({ cls: 'pdf-ink-toast' });
+		this.sidebar = new Sidebar(this.stage, {
+			icon: host.icon,
+			pages: () => this.slots.map((s, i) => ({ key: s.key, label: String(i + 1), inserted: s.entry.kind === 'inserted', w: s.w, h: s.h })),
+			currentKey: () => this.currentKey,
+			goTo: (key) => {
+				this.goToKey(key);
+				if (this.stage.clientWidth < 700) this.sidebar.close();
+				this.refreshToolbar();
+			},
+			renderThumb: (key, canvas, width) => this.renderThumb(key, canvas, width),
+			outline: () => this.outline(),
+			goToDest: (item) => void this.goToOutlineItem(item),
+		});
+
+		const settings = host.settings;
+		const ctx: EditorContext = {
+			doc: this.doc,
+			prefs: this.prefs,
+			stage: this.stage,
+			get holdShapes() {
+				return settings.holdShapes;
+			},
+			get scribbleErase() {
+				return settings.scribbleErase;
+			},
+			scaleOf: (slot) => this.scaleOf(slot),
+			slotByKey: (key) => this.slotMap.get(key),
+			commit: (change) => this.commit(change),
+			record: (change) => this.record(change),
+			redrawPage: (key, exclude) => {
+				const slot = this.slotMap.get(key);
+				if (slot) this.redrawInk(slot, exclude);
+			},
+			requestLive: () => this.scheduleLive(),
+			toStage: (slot, x, y) => {
+				const r = slot.el.getBoundingClientRect();
+				const s = this.stage.getBoundingClientRect();
+				const k = this.scaleOf(slot);
+				return { x: r.left - s.left + x * k, y: r.top - s.top + y * k };
+			},
+			icon: host.icon,
+			toast: (text) => this.toast(text),
+		};
+		this.handlers = {
+			pen: new InkHandler(ctx, 'pen'),
+			highlighter: new InkHandler(ctx, 'highlighter'),
+			eraser: new EraserHandler(ctx),
+			lasso: new LassoHandler(ctx),
+			laser: new LaserHandler(ctx),
+			text: null,
+		};
 
 		this.store = new InkStore(host.storage, () => host.inkPath(), this.doc, {
-			onRemoteChange: () => this.redrawAllInk(),
+			onRemoteChange: () => this.onRemoteChange(),
 			onError: (err) => this.reportError(err),
 		});
 		this.refreshToolbar();
@@ -153,33 +248,23 @@ export class PdfInkEditor {
 
 	async open(data: ArrayBuffer, initialPage = 0): Promise<void> {
 		const pdfjs = this.host.pdfjs;
-		const [pdf] = await Promise.all([
-			pdfjs.getDocument({ data: new Uint8Array(data) }).promise,
-			this.store.load(),
-		]);
+		const [pdf] = await Promise.all([pdfjs.getDocument({ data: new Uint8Array(data) }).promise, this.store.load()]);
 		if (this.closed) {
 			pdf.destroy();
 			return;
 		}
 		this.pdf = pdf;
-
 		const first = await pdf.getPage(1);
 		if (this.closed) return;
 		const vp = first.getViewport({ scale: 1 });
 		this.refWidth = vp.width;
-		for (let i = 0; i < pdf.numPages; i++) {
-			const el = this.pagesEl.createDiv({ cls: 'pdf-ink-page' });
-			el.dataset.index = String(i);
-			this.slots.push({
-				index: i, w: vp.width, h: vp.height, sizeKnown: i === 0, el,
-				pdfCanvas: null, inkCanvas: null, pdfScale: 0, near: false, task: null,
-			});
-		}
+		this.pdfSizes = Array.from({ length: pdf.numPages }, (_, i) => ({ w: vp.width, h: vp.height, known: i === 0 }));
+		if (this.prefs.tool === 'text' && !textLayerSupported(pdfjs)) this.prefs.tool = 'pen';
 
 		this.zoom = this.computeFitZoom();
-		this.layout();
-		this.attachInput();
 		this.observePages();
+		this.rebuildPages();
+		this.attachInput();
 		this.resizeLive();
 		if (initialPage > 0) this.goToPage(initialPage);
 		this.updateIndicator();
@@ -192,8 +277,11 @@ export class PdfInkEditor {
 		if (this.closed) return;
 		if (this.active) this.endInput();
 		this.closed = true;
+		this.palette?.close();
+		this.menu?.close();
 		window.clearTimeout(this.saveTimer);
 		window.clearTimeout(this.rerenderTimer);
+		window.clearTimeout(this.toastTimer);
 		cancelAnimationFrame(this.liveFrame);
 		cancelAnimationFrame(this.scrollFrame);
 		this.observer?.disconnect();
@@ -202,8 +290,10 @@ export class PdfInkEditor {
 		this.cleanup = [];
 		if (this.store.dirty) await this.store.sync();
 		for (const slot of this.slots) this.releaseSlot(slot);
+		this.sidebar.destroy();
 		this.live.width = this.live.height = 0;
 		this.slots = [];
+		this.slotMap.clear();
 		try {
 			await this.pdf?.destroy();
 		} catch {
@@ -225,29 +315,283 @@ export class PdfInkEditor {
 		if (!this.closed) void this.store.sync();
 	}
 
+	/** Current page as an index into the page list (PDF + inserted pages). */
 	getCurrentPage(): number {
-		return this.currentPage;
+		return Math.max(0, this.slots.findIndex((s) => s.key === this.currentKey));
+	}
+
+	/** Builds a copy of the PDF with all ink and added pages drawn in. */
+	async exportAnnotated(pdfBytes: ArrayBuffer): Promise<Uint8Array> {
+		if (!this.pdf) throw new Error('The PDF is not open yet.');
+		const pdf = this.pdf;
+		return exportAnnotatedPdf({
+			pdfBytes,
+			order: this.slots.map((s) => s.entry),
+			strokesOn: (key) => this.doc.strokesOn(key),
+			pageTransform: async (pdfIndex) => (await pdf.getPage(pdfIndex + 1)).getViewport({ scale: 1 }).transform,
+		});
+	}
+
+	/** Keyboard shortcuts (iPad keyboard or desktop). Returns true if handled. */
+	handleKey(key: string): boolean {
+		const map: Record<string, ToolId> = { p: 'pen', h: 'highlighter', e: 'eraser', l: 'lasso', k: 'laser', t: 'text' };
+		const tool = map[key.toLowerCase()];
+		if (!tool) return false;
+		this.setTool(tool);
+		return true;
+	}
+
+	// -----------------------------------------------------------------------
+	// Pages
+	// -----------------------------------------------------------------------
+
+	private makeSlot(entry: PageEntry): PageSlot {
+		const el = document.createElement('div');
+		el.className = 'pdf-ink-page';
+		el.dataset.key = entry.key;
+		let w: number;
+		let h: number;
+		let known = true;
+		if (entry.kind === 'pdf') {
+			const size = this.pdfSizes[entry.pdfIndex];
+			w = size.w;
+			h = size.h;
+			known = size.known;
+		} else {
+			w = entry.page.w;
+			h = entry.page.h;
+			el.addClass('is-inserted');
+		}
+		return { key: entry.key, entry, w, h, sizeKnown: known, el, pdfCanvas: null, inkCanvas: null, pdfScale: 0, near: false, task: null, textLayer: null, textScale: 0, links: null };
+	}
+
+	/** Syncs the page list with the PDF + inserted pages, keeping the reading position. */
+	private rebuildPages(): void {
+		if (!this.pdf) return;
+		const order = pageOrder(this.pdf.numPages, this.doc.inserted);
+		const anchor = this.slotMap.size ? this.readingAnchor() : null;
+		const next: PageSlot[] = [];
+		const map = new Map<string, PageSlot>();
+		for (const entry of order) {
+			let slot = this.slotMap.get(entry.key);
+			if (!slot) {
+				slot = this.makeSlot(entry);
+				this.sizeSlotEl(slot);
+				this.observer?.observe(slot.el);
+			}
+			slot.entry = entry;
+			next.push(slot);
+			map.set(entry.key, slot);
+		}
+		for (const [key, slot] of this.slotMap) {
+			if (map.has(key)) continue;
+			this.observer?.unobserve(slot.el);
+			this.releaseSlot(slot);
+			slot.el.remove();
+		}
+		const children = this.pagesEl.children;
+		const same = children.length === next.length && next.every((s, i) => children[i] === s.el);
+		if (!same) for (const s of next) this.pagesEl.appendChild(s.el);
+		this.slots = next;
+		this.slotMap = map;
+		if (anchor) this.restoreAnchor(anchor);
+		this.sidebar.refreshPages();
+		this.updateIndicator();
+	}
+
+	private readingAnchor(): { key: string; offset: number } | null {
+		const slot = this.currentKey ? this.slotMap.get(this.currentKey) : null;
+		if (!slot) return null;
+		return { key: slot.key, offset: this.scroller.scrollTop - slot.el.offsetTop };
+	}
+
+	private restoreAnchor(anchor: { key: string; offset: number }): void {
+		const slot = this.slotMap.get(anchor.key);
+		if (slot) this.scroller.scrollTop = slot.el.offsetTop + anchor.offset;
+	}
+
+	goToPage(index: number): void {
+		const slot = this.slots[clamp(Math.round(index), 0, this.slots.length - 1)];
+		if (slot) this.goToKey(slot.key);
+	}
+
+	goToPdfPage(pdfIndex: number): void {
+		const slot = this.slots.find((s) => s.entry.kind === 'pdf' && s.entry.pdfIndex === pdfIndex);
+		if (slot) this.goToKey(slot.key);
+	}
+
+	goToKey(key: string): void {
+		const slot = this.slotMap.get(key);
+		if (!slot) return;
+		this.scroller.scrollTop = slot.el.offsetTop - PAGE_GAP / 2;
+		this.updateIndicator();
+	}
+
+	private currentSlot(): PageSlot | null {
+		return (this.currentKey && this.slotMap.get(this.currentKey)) || this.slots[0] || null;
+	}
+
+	insertPage(where: 'after' | 'before', template: PageTemplate): void {
+		const slot = this.currentSlot();
+		if (!slot) return;
+		const at = insertionPoint(this.slots.map((s) => s.entry), slot.key, where);
+		const page: InsertedPage = { id: newId(), after: at.after, pos: at.pos, template, w: round2(slot.w), h: round2(slot.h), t: Date.now() };
+		this.prefs.template = template;
+		this.host.savePrefs(this.prefs);
+		this.commit({ addPages: [page] });
+		this.goToKey(insertedPageKey(page.id));
+		this.toast(`${TEMPLATE_LABELS[template]} page added`);
+	}
+
+	private deleteCurrentPage(): void {
+		const slot = this.currentSlot();
+		if (!slot || slot.entry.kind !== 'inserted') return;
+		const removeStrokes = this.doc.strokesOn(slot.key).map((stroke, index) => ({ page: slot.key, index, stroke }));
+		this.commit({ removePages: [slot.entry.page], removeStrokes });
+		this.toast('Page deleted (undo to bring it back)');
+	}
+
+	private newMenu(cls: string): Popover {
+		this.menu?.close();
+		const pop = new Popover(this.root, cls, () => {
+			if (this.menu === pop) this.menu = null;
+		});
+		this.menu = pop;
+		return pop;
+	}
+
+	private placeUnder(pop: Popover, anchor: HTMLElement): void {
+		const a = anchor.getBoundingClientRect();
+		const r = this.root.getBoundingClientRect();
+		pop.placeAt(a.left - r.left + a.width / 2, a.bottom - r.top - 8, 'below');
+	}
+
+	private openPageMenu(anchor: HTMLElement): void {
+		if (this.menu?.el.hasClass('pdf-ink-page-menu')) {
+			this.menu.close();
+			return;
+		}
+		const pop = this.newMenu('pdf-ink-page-menu');
+		const section = (title: string, where: 'after' | 'before') => {
+			pop.el.createDiv({ cls: 'pdf-ink-menu-title', text: title });
+			const row = pop.el.createDiv({ cls: 'pdf-ink-menu-row' });
+			for (const t of PAGE_TEMPLATES) {
+				const b = row.createEl('button', { cls: 'pdf-ink-template', attr: { type: 'button', 'aria-label': `${TEMPLATE_LABELS[t]} page ${where} this one` } });
+				this.drawTemplatePreview(b.createEl('canvas', { cls: 'pdf-ink-template-preview' }), t);
+				b.createSpan({ text: TEMPLATE_LABELS[t] });
+				b.toggleClass('is-active', t === this.prefs.template);
+				b.addEventListener('click', (e) => {
+					e.preventDefault();
+					pop.close();
+					this.insertPage(where, t);
+				});
+			}
+		};
+		section('Add a page after this one', 'after');
+		section('Add a page before this one', 'before');
+		const slot = this.currentSlot();
+		if (slot?.entry.kind === 'inserted') {
+			const del = pop.el.createEl('button', { cls: 'pdf-ink-chip mod-warning', text: 'Delete this page', attr: { type: 'button' } });
+			del.addEventListener('click', (e) => {
+				e.preventDefault();
+				pop.close();
+				this.deleteCurrentPage();
+			});
+		} else {
+			pop.el.createDiv({ cls: 'pdf-ink-menu-note', text: 'Pages that belong to the PDF can’t be deleted. Pages you add can.' });
+		}
+		this.placeUnder(pop, anchor);
+	}
+
+	/** Gesture switches, right on the toolbar. */
+	private openGestureMenu(anchor: HTMLElement): void {
+		if (this.menu?.el.hasClass('pdf-ink-gesture-menu')) {
+			this.menu.close();
+			return;
+		}
+		const pop = this.newMenu('pdf-ink-gesture-menu');
+		pop.el.createDiv({ cls: 'pdf-ink-menu-title', text: 'Gestures' });
+		const settings = this.host.settings;
+		for (const g of GESTURES) {
+			const row = pop.el.createEl('label', { cls: 'pdf-ink-switch-row' });
+			const text = row.createDiv({ cls: 'pdf-ink-switch-text' });
+			text.createDiv({ cls: 'pdf-ink-switch-label', text: g.label });
+			text.createDiv({ cls: 'pdf-ink-switch-desc', text: g.desc });
+			const input = row.createEl('input', { cls: 'pdf-ink-switch', attr: { type: 'checkbox', 'aria-label': g.label } });
+			input.checked = settings[g.key];
+			input.addEventListener('change', () => {
+				settings[g.key] = input.checked;
+				this.host.saveSettings();
+			});
+		}
+		pop.el.createDiv({ cls: 'pdf-ink-menu-note', text: 'Tip: tap the eraser, lasso or laser again to go back to your pen.' });
+		this.placeUnder(pop, anchor);
+	}
+
+	private drawTemplatePreview(canvas: HTMLCanvasElement, template: PageTemplate): void {
+		const w = 44;
+		const h = 60;
+		const d = Math.min(2, window.devicePixelRatio || 1);
+		canvas.width = w * d;
+		canvas.height = h * d;
+		canvas.style.width = `${w}px`;
+		canvas.style.height = `${h}px`;
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return;
+		const k = (w * d) / 595;
+		ctx.setTransform(k, 0, 0, k, 0, 0);
+		drawTemplate(ctx, template, 595, 842);
 	}
 
 	// -----------------------------------------------------------------------
 	// Tools, undo/redo
 	// -----------------------------------------------------------------------
 
+	private get handler(): ToolHandler | null {
+		return this.handlers[this.prefs.tool];
+	}
+
 	setTool(tool: ToolId): void {
+		if (tool === 'text' && !textLayerSupported(this.host.pdfjs)) {
+			this.host.notify('Text selection isn’t available in this version of Obsidian.');
+			return;
+		}
+		const current = this.prefs.tool;
+		if (tool === current) {
+			// Tapping eraser / lasso / laser / text again goes back to the pen you were using.
+			if (!TEMPORARY_TOOLS.includes(tool)) return;
+			tool = isInkTool(this.prefs.prevTool) ? this.prefs.prevTool : 'pen';
+		}
+		if (this.active) this.cancelInput();
+		this.handler?.deactivate?.();
+		if (isInkTool(current)) this.prefs.prevTool = current;
 		this.prefs.tool = tool;
+		if (tool !== 'text') document.getSelection()?.removeAllRanges();
+		this.syncTextLayers();
 		this.prefsChanged();
+		this.scheduleLive();
+	}
+
+	/** Swap between the current tool and the eraser. */
+	toggleEraser(): void {
+		this.setTool('eraser');
+		this.toast(TOOL_INFO[this.prefs.tool].label.split(':')[0]);
 	}
 
 	private setStyle(change: { color?: string; size?: number }): void {
 		const tool = this.prefs.tool;
-		if (tool === 'eraser') return;
+		if (!isInkTool(tool)) return;
 		const style = this.prefs[tool];
 		if (change.color !== undefined) {
 			style.color = change.color;
-			const inPalette = PALETTES[tool].some((c) => c.toLowerCase() === change.color!.toLowerCase());
-			if (!inPalette) this.prefs.customColor[tool] = change.color;
+			if (!ALL_PALETTE_COLORS.includes(change.color.toLowerCase())) this.prefs.customColor[tool] = change.color;
 		}
 		if (change.size !== undefined) style.size = change.size;
+		this.prefsChanged();
+	}
+
+	private setEraserMode(mode: EraserMode): void {
+		this.prefs.eraserMode = mode;
 		this.prefsChanged();
 	}
 
@@ -258,28 +602,112 @@ export class PdfInkEditor {
 
 	undo(): void {
 		if (this.active) return;
-		const pages = this.history.undo(this.doc);
-		if (pages) this.afterEdit(pages);
+		const effect = this.history.undo(this.doc);
+		if (effect) this.afterChange(effect);
 	}
 
 	redo(): void {
 		if (this.active) return;
-		const pages = this.history.redo(this.doc);
-		if (pages) this.afterEdit(pages);
+		const effect = this.history.redo(this.doc);
+		if (effect) this.afterChange(effect);
 	}
 
-	private afterEdit(pages: Set<number>): void {
-		for (const p of pages) {
-			const slot = this.slots[p];
-			if (slot) this.redrawInk(slot);
+	private commit(change: Change): void {
+		const effect = this.history.commit(this.doc, change);
+		this.afterChange(effect, change);
+	}
+
+	/** A tool already applied this change to the document; record it for undo. */
+	private record(change: Change): void {
+		this.history.push(change);
+		const pages = new Set<string>();
+		for (const a of change.addStrokes ?? []) pages.add(a.page);
+		for (const r of change.removeStrokes ?? []) pages.add(r.page);
+		this.afterChange({ pages, layout: !!(change.addPages?.length || change.removePages?.length) });
+	}
+
+	private afterChange(effect: ChangeEffect, change?: Change): void {
+		if (effect.layout) this.rebuildPages();
+		const appendOnly =
+			!!change?.addStrokes?.length && !change.removeStrokes?.length && !effect.layout && change.addStrokes.every((a) => a.index === undefined);
+		for (const key of effect.pages) {
+			const slot = this.slotMap.get(key);
+			if (!slot) continue;
+			if (appendOnly && slot.inkCanvas) {
+				for (const a of change!.addStrokes as PlacedStroke[]) if (a.page === key) this.drawCommitted(slot, a.stroke);
+			} else {
+				this.redrawInk(slot);
+			}
 		}
+		this.handler?.docChanged?.();
+		this.sidebar.inkChanged(effect.pages);
 		this.refreshToolbar();
 		this.saveSoon();
 	}
 
+	private onRemoteChange(): void {
+		this.rebuildPages();
+		this.redrawAllInk();
+		this.handler?.docChanged?.();
+		this.sidebar.inkChanged(this.slots.map((s) => s.key));
+	}
+
 	private refreshToolbar(): void {
-		this.toolbar.update(this.prefs, this.history.canUndo, this.history.canRedo);
+		this.toolbar.update(this.prefs, this.history.canUndo, this.history.canRedo, this.sidebar?.isOpen ?? false);
 		this.root.dataset.tool = this.prefs.tool;
+	}
+
+	private toggleSidebar(): void {
+		this.sidebar.toggle();
+		this.refreshToolbar();
+	}
+
+	private toast(text: string): void {
+		this.toastEl.setText(text);
+		this.toastEl.addClass('is-visible');
+		window.clearTimeout(this.toastTimer);
+		this.toastTimer = window.setTimeout(() => this.toastEl.removeClass('is-visible'), 1400);
+	}
+
+	// -----------------------------------------------------------------------
+	// Quick palette (Apple Pencil squeeze stand-in)
+	// -----------------------------------------------------------------------
+
+	openPalette(clientX: number, clientY: number): void {
+		this.palette?.close();
+		const pop = new Popover(this.root, 'pdf-ink-palette', () => {
+			if (this.palette === pop) this.palette = null;
+		});
+		this.palette = pop;
+		const update = () => {
+			tools.update(this.prefs.tool);
+			style.update(this.prefs);
+		};
+		const tools = new ToolButtons(pop.el.createDiv({ cls: 'pdf-ink-palette-row' }), this.host.icon, {
+			setTool: (t) => {
+				this.setTool(t);
+				update();
+				if (!isInkTool(this.prefs.tool) && this.prefs.tool !== 'eraser') pop.close();
+			},
+		});
+		const style = new StyleControls(pop.el.createDiv({ cls: 'pdf-ink-palette-row' }), {
+			setTool: (t) => this.setTool(t),
+			setColor: (c) => {
+				this.setStyle({ color: c });
+				update();
+			},
+			setSize: (i) => {
+				this.setStyle({ size: i });
+				pop.close();
+			},
+			setEraserMode: (m) => {
+				this.setEraserMode(m);
+				pop.close();
+			},
+		});
+		update();
+		const r = this.root.getBoundingClientRect();
+		pop.placeAt(clientX - r.left, clientY - r.top, 'above');
 	}
 
 	// -----------------------------------------------------------------------
@@ -347,14 +775,14 @@ export class PdfInkEditor {
 		this.setZoom(this.zoom * factor, clientX, clientY);
 	}
 
-	/** Changes zoom, keeping the PDF point under (clientX, clientY) in place. */
+	/** Changes zoom, keeping the page point under (clientX, clientY) in place. */
 	private setZoom(zoom: number, clientX?: number, clientY?: number): void {
 		zoom = clamp(zoom, MIN_ZOOM, MAX_ZOOM);
 		if (!this.slots.length || Math.abs(zoom - this.zoom) < 1e-4) return;
 		const sr = this.scroller.getBoundingClientRect();
 		const ax = clientX ?? sr.left + sr.width / 2;
 		const ay = clientY ?? sr.top + sr.height / 2;
-		const anchor = this.pagePointAt(ax, ay);
+		const anchor = this.pagePointAt(ax, ay, false);
 
 		this.zoom = zoom;
 		this.layout();
@@ -365,16 +793,21 @@ export class PdfInkEditor {
 			this.scroller.scrollLeft += r.left + anchor.x * k - ax;
 			this.scroller.scrollTop += r.top + anchor.y * k - ay;
 		}
+		this.handler?.viewChanged?.();
 		// Existing canvases stretch with their page; re-render sharp once zooming settles.
 		window.clearTimeout(this.rerenderTimer);
 		this.rerenderTimer = window.setTimeout(() => {
 			this.redrawAllInk();
 			this.pump();
+			this.syncTextLayers();
 		}, 180);
 	}
 
-	/** Finds the page under a screen point and the point's position in PDF units. */
-	private pagePointAt(clientX: number, clientY: number): { slot: PageSlot; x: number; y: number } | null {
+	/**
+	 * Finds the page under a screen point and the point's position in page units.
+	 * With `inside`, only returns a page that actually contains the point.
+	 */
+	private pagePointAt(clientX: number, clientY: number, inside: boolean): { slot: PageSlot; x: number; y: number } | null {
 		let best: PageSlot | null = null;
 		let bestDist = Infinity;
 		for (const s of this.slots) {
@@ -388,19 +821,15 @@ export class PdfInkEditor {
 		}
 		if (!best) return null;
 		const r = best.el.getBoundingClientRect();
+		if (inside && (clientX < r.left || clientX > r.right || clientY < r.top || clientY > r.bottom)) return null;
 		const k = this.scaleOf(best);
 		return { slot: best, x: (clientX - r.left) / k, y: (clientY - r.top) / k };
-	}
-
-	goToPage(page: number): void {
-		const slot = this.slots[clamp(Math.round(page), 0, this.slots.length - 1)];
-		if (!slot) return;
-		this.scroller.scrollTop = slot.el.offsetTop - PAGE_GAP / 2;
 	}
 
 	private onContainerResize(): void {
 		this.resizeLive();
 		if (this.fitMode === 'width' && this.slots.length) this.setZoom(this.computeFitZoom());
+		this.handler?.viewChanged?.();
 	}
 
 	private resizeLive(): void {
@@ -417,27 +846,36 @@ export class PdfInkEditor {
 	private updateIndicator(): void {
 		if (!this.slots.length) return;
 		const mid = this.scroller.scrollTop + this.scroller.clientHeight / 2;
-		let page = 0;
-		for (const s of this.slots) {
-			if (s.el.offsetTop <= mid) page = s.index;
-			else break;
+		let index = 0;
+		let lo = 0;
+		let hi = this.slots.length - 1;
+		while (lo <= hi) {
+			const m = (lo + hi) >> 1;
+			if (this.slots[m].el.offsetTop <= mid) {
+				index = m;
+				lo = m + 1;
+			} else {
+				hi = m - 1;
+			}
 		}
-		this.indicator.setText(`${page + 1} / ${this.slots.length}`);
-		if (page !== this.currentPage) {
-			this.currentPage = page;
-			this.host.onPageChange?.(page);
+		this.indicator.setText(`${index + 1} / ${this.slots.length}`);
+		const key = this.slots[index].key;
+		if (key !== this.currentKey) {
+			this.currentKey = key;
+			this.sidebar.setCurrent(key);
+			this.host.onPageChange?.(index);
 		}
 	}
 
 	// -----------------------------------------------------------------------
-	// PDF + ink rendering (only pages near the viewport keep canvases)
+	// Rendering (only pages near the viewport keep canvases)
 	// -----------------------------------------------------------------------
 
 	private observePages(): void {
 		this.observer = new IntersectionObserver(
 			(entries) => {
 				for (const e of entries) {
-					const slot = this.slots[Number((e.target as HTMLElement).dataset.index)];
+					const slot = this.slotMap.get((e.target as HTMLElement).dataset.key ?? '');
 					if (!slot) continue;
 					slot.near = e.isIntersecting;
 					if (slot.near) this.redrawInk(slot);
@@ -447,8 +885,6 @@ export class PdfInkEditor {
 			},
 			{ root: this.scroller, rootMargin: '75% 0px 75% 0px' },
 		);
-		for (const s of this.slots) this.observer.observe(s.el);
-
 		this.resizeObserver = new ResizeObserver(() => this.onContainerResize());
 		this.resizeObserver.observe(this.stage);
 	}
@@ -460,7 +896,7 @@ export class PdfInkEditor {
 		return Math.min(dpr, Math.sqrt(maxPixels / Math.max(1, cssW * cssH)));
 	}
 
-	/** Renders PDF pages one at a time, nearest to the viewport centre first. */
+	/** Renders page backgrounds one at a time, nearest to the viewport centre first. */
 	private pump(): void {
 		if (this.rendering || this.closed || !this.pdf) return;
 		const center = this.scroller.scrollTop + this.scroller.clientHeight / 2;
@@ -474,9 +910,12 @@ export class PdfInkEditor {
 				next = s;
 			}
 		}
-		if (!next) return;
+		if (!next) {
+			this.syncTextLayers();
+			return;
+		}
 		this.rendering = true;
-		this.renderPdf(next)
+		this.renderBackground(next)
 			.catch((err) => {
 				if (err?.name !== 'RenderingCancelledException') console.error('[PDF Ink] render failed', err);
 			})
@@ -486,37 +925,43 @@ export class PdfInkEditor {
 			});
 	}
 
-	private async renderPdf(slot: PageSlot): Promise<void> {
-		const page = await this.pdf.getPage(slot.index + 1);
-		if (this.closed || !slot.near) return;
-		const base = page.getViewport({ scale: 1 });
-		if (!slot.sizeKnown) {
-			slot.sizeKnown = true;
-			if (Math.abs(base.width - slot.w) > 0.5 || Math.abs(base.height - slot.h) > 0.5) this.resizeSlot(slot, base.width, base.height);
+	private async renderBackground(slot: PageSlot): Promise<void> {
+		const entry = slot.entry;
+		let page: any = null;
+		if (entry.kind === 'pdf') {
+			page = await this.pdf.getPage(entry.pdfIndex + 1);
+			if (this.closed || !slot.near) return;
+			if (!slot.sizeKnown) {
+				const base = page.getViewport({ scale: 1 });
+				this.setPdfSize(entry.pdfIndex, base.width, base.height);
+			}
 		}
-		const pageScale = this.scaleOf(slot);
-		const viewport = page.getViewport({ scale: pageScale });
-		const scale = this.outputScale(viewport.width, viewport.height);
+		const scale = this.scaleOf(slot);
+		const cssW = slot.w * scale;
+		const cssH = slot.h * scale;
+		const out = this.outputScale(cssW, cssH);
 		const canvas = document.createElement('canvas');
 		canvas.className = 'pdf-ink-pdf';
-		canvas.width = Math.max(1, Math.floor(viewport.width * scale));
-		canvas.height = Math.max(1, Math.floor(viewport.height * scale));
+		canvas.width = Math.max(1, Math.floor(cssW * out));
+		canvas.height = Math.max(1, Math.floor(cssH * out));
 		const ctx = canvas.getContext('2d', { alpha: false });
 		if (!ctx) return;
 		ctx.fillStyle = '#ffffff';
 		ctx.fillRect(0, 0, canvas.width, canvas.height);
-		const task = page.render({
-			canvasContext: ctx,
-			viewport,
-			transform: scale !== 1 ? [scale, 0, 0, scale, 0, 0] : undefined,
-		});
-		slot.task = task;
-		try {
-			await task.promise;
-		} finally {
-			slot.task = null;
+		if (entry.kind === 'inserted') {
+			ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
+			drawTemplate(ctx, entry.page.template, slot.w, slot.h);
+		} else {
+			const viewport = page.getViewport({ scale });
+			const task = page.render({ canvasContext: ctx, viewport, transform: out !== 1 ? [out, 0, 0, out, 0, 0] : undefined });
+			slot.task = task;
+			try {
+				await task.promise;
+			} finally {
+				slot.task = null;
+			}
 		}
-		if (this.closed || !slot.near || pageScale !== this.scaleOf(slot)) {
+		if (this.closed || !slot.near || scale !== this.scaleOf(slot)) {
 			canvas.width = canvas.height = 0;
 			return;
 		}
@@ -528,30 +973,40 @@ export class PdfInkEditor {
 			slot.el.prepend(canvas);
 		}
 		slot.pdfCanvas = canvas;
-		slot.pdfScale = pageScale;
+		slot.pdfScale = scale;
 	}
 
-	private resizeSlot(slot: PageSlot, w: number, h: number): void {
+	private setPdfSize(pdfIndex: number, w: number, h: number): void {
+		const size = this.pdfSizes[pdfIndex];
+		size.known = true;
+		const slot = this.slots.find((s) => s.entry.kind === 'pdf' && s.entry.pdfIndex === pdfIndex);
+		if (Math.abs(size.w - w) <= 0.5 && Math.abs(size.h - h) <= 0.5) {
+			if (slot) slot.sizeKnown = true;
+			return;
+		}
+		size.w = w;
+		size.h = h;
+		if (!slot) return;
 		const before = slot.el.offsetTop < this.scroller.scrollTop;
 		const oldH = slot.el.offsetHeight;
 		slot.w = w;
 		slot.h = h;
+		slot.sizeKnown = true;
 		this.sizeSlotEl(slot);
-		if (slot.near) this.redrawInk(slot);
 		if (before) this.scroller.scrollTop += slot.el.offsetHeight - oldH;
+		if (slot.near) this.redrawInk(slot);
 	}
 
 	/** Reads every page's real size in the background (most PDFs are uniform). */
 	private async scanPageSizes(): Promise<void> {
-		for (const slot of this.slots) {
+		for (let i = 0; i < this.pdfSizes.length; i++) {
 			if (this.closed || !this.pdf) return;
-			if (slot.sizeKnown) continue;
+			if (this.pdfSizes[i].known) continue;
 			try {
-				const page = await this.pdf.getPage(slot.index + 1);
-				if (this.closed || slot.sizeKnown) continue;
+				const page = await this.pdf.getPage(i + 1);
+				if (this.closed || this.pdfSizes[i].known) continue;
 				const vp = page.getViewport({ scale: 1 });
-				slot.sizeKnown = true;
-				if (Math.abs(vp.width - slot.w) > 0.5 || Math.abs(vp.height - slot.h) > 0.5) this.resizeSlot(slot, vp.width, vp.height);
+				this.setPdfSize(i, vp.width, vp.height);
 			} catch {
 				return;
 			}
@@ -570,6 +1025,7 @@ export class PdfInkEditor {
 				slot[key] = null;
 			}
 		}
+		removeTextLayer(slot);
 		slot.pdfScale = 0;
 	}
 
@@ -591,16 +1047,9 @@ export class PdfInkEditor {
 		return c;
 	}
 
-	private inkContext(slot: PageSlot, canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
-		const ctx = canvas.getContext('2d');
-		if (!ctx) return null;
-		ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
-		return ctx;
-	}
-
-	private redrawInk(slot: PageSlot): void {
+	private redrawInk(slot: PageSlot, exclude?: ReadonlySet<string>): void {
 		if (!slot.near) return;
-		const strokes = this.doc.strokes(slot.index);
+		const strokes = this.doc.strokesOn(slot.key);
 		if (!strokes.length) {
 			if (slot.inkCanvas) {
 				slot.inkCanvas.width = slot.inkCanvas.height = 0;
@@ -615,7 +1064,7 @@ export class PdfInkEditor {
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
 		ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
-		drawStrokes(ctx, strokes);
+		drawStrokes(ctx, strokes, exclude);
 	}
 
 	private redrawAllInk(): void {
@@ -624,17 +1073,181 @@ export class PdfInkEditor {
 
 	/** Adds a freshly committed stroke to the page canvas without a full redraw. */
 	private drawCommitted(slot: PageSlot, stroke: InkStroke): void {
-		if (!slot.inkCanvas) {
-			this.redrawInk(slot);
-			return;
-		}
 		const canvas = this.ensureInkCanvas(slot);
-		const ctx = this.inkContext(slot, canvas);
+		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
+		ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
 		// Highlighter goes underneath existing handwriting.
 		ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'destination-over' : 'source-over';
 		drawStroke(ctx, stroke);
 		ctx.globalCompositeOperation = 'source-over';
+	}
+
+	private async renderThumb(key: string, canvas: HTMLCanvasElement, cssWidth: number): Promise<void> {
+		const slot = this.slotMap.get(key);
+		if (!slot || !this.pdf) return;
+		const d = Math.min(2, window.devicePixelRatio || 1);
+		const k = cssWidth / slot.w;
+		canvas.width = Math.round(cssWidth * d);
+		canvas.height = Math.round(slot.h * k * d);
+		const ctx = canvas.getContext('2d');
+		if (!ctx) return;
+		ctx.fillStyle = '#ffffff';
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		if (slot.entry.kind === 'pdf') {
+			const page = await this.pdf.getPage(slot.entry.pdfIndex + 1);
+			await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: k * d }) }).promise;
+		} else {
+			ctx.setTransform(k * d, 0, 0, k * d, 0, 0);
+			drawTemplate(ctx, slot.entry.page.template, slot.w, slot.h);
+		}
+		ctx.setTransform(k * d, 0, 0, k * d, 0, 0);
+		ctx.globalCompositeOperation = 'multiply';
+		drawStrokes(ctx, this.doc.strokesOn(key));
+		ctx.globalCompositeOperation = 'source-over';
+	}
+
+	private async outline(): Promise<OutlineItem[]> {
+		const raw: any[] | null = await this.pdf?.getOutline();
+		const map = (items: any[]): OutlineItem[] =>
+			items.map((i) => ({ title: String(i.title ?? ''), dest: i.dest, url: i.url ?? undefined, items: map(i.items ?? []) }));
+		return raw ? map(raw) : [];
+	}
+
+	private async goToOutlineItem(item: OutlineItem): Promise<void> {
+		if (item.url) {
+			if (isSafeUrl(item.url)) this.host.openUrl(item.url);
+			return;
+		}
+		const index = await resolveDest(this.pdf, item.dest);
+		if (index !== null) {
+			this.goToPdfPage(index);
+			if (this.stage.clientWidth < 700) this.sidebar.close();
+			this.refreshToolbar();
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Text selection mode and links
+	// -----------------------------------------------------------------------
+
+	private syncTextLayers(): void {
+		if (this.prefs.tool !== 'text') {
+			for (const s of this.slots) if (s.textLayer) removeTextLayer(s);
+			return;
+		}
+		if (this.textRendering) return;
+		const next = this.slots.find((s) => s.near && s.entry.kind === 'pdf' && s.pdfScale && s.textScale !== this.scaleOf(s));
+		if (!next || next.entry.kind !== 'pdf') return;
+		this.textRendering = true;
+		const scale = this.scaleOf(next);
+		const pdfIndex = next.entry.pdfIndex;
+		void (async () => {
+			try {
+				const page = await this.pdf.getPage(pdfIndex + 1);
+				if (!this.closed && next.near && this.prefs.tool === 'text') await renderTextLayer(this.host.pdfjs, page, next, scale);
+			} catch (err) {
+				console.error('[PDF Ink] text layer failed', err);
+				next.textScale = scale; // don't retry endlessly
+			} finally {
+				this.textRendering = false;
+				if (!this.closed) this.syncTextLayers();
+			}
+		})();
+	}
+
+	private selectionInPages(): Selection | null {
+		const sel = document.getSelection();
+		if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+		const node = sel.getRangeAt(0).commonAncestorContainer;
+		return this.scroller.contains(node) ? sel : null;
+	}
+
+	/** Turns the selected PDF text into highlighter strokes (one undo step). */
+	highlightSelection(): void {
+		const sel = this.selectionInPages();
+		if (!sel) return;
+		const rects: DOMRect[] = [];
+		for (let i = 0; i < sel.rangeCount; i++) rects.push(...Array.from(sel.getRangeAt(i).getClientRects()));
+		const byPage = new Map<PageSlot, { x1: number; y1: number; x2: number; y2: number }[]>();
+		for (const r of rects) {
+			if (r.width < 1 || r.height < 1) continue;
+			const hit = this.pagePointAt(r.left + r.width / 2, r.top + r.height / 2, true);
+			if (!hit) continue;
+			const k = this.scaleOf(hit.slot);
+			const pr = hit.slot.el.getBoundingClientRect();
+			let list = byPage.get(hit.slot);
+			if (!list) byPage.set(hit.slot, (list = []));
+			list.push({ x1: (r.left - pr.left) / k, y1: (r.top - pr.top) / k, x2: (r.right - pr.left) / k, y2: (r.bottom - pr.top) / k });
+		}
+		const color = this.prefs.highlighter.color;
+		const addStrokes: PlacedStroke[] = [];
+		for (const [slot, boxes] of byPage) {
+			// Merge pieces of the same line into one stroke.
+			boxes.sort((a, b) => a.y1 - b.y1 || a.x1 - b.x1);
+			const lines: typeof boxes = [];
+			for (const b of boxes) {
+				const last = lines[lines.length - 1];
+				const h = b.y2 - b.y1;
+				if (last && Math.abs((last.y1 + last.y2) / 2 - (b.y1 + b.y2) / 2) < h * 0.4 && b.x1 - last.x2 < h * 0.8) {
+					last.x2 = Math.max(last.x2, b.x2);
+					last.y1 = Math.min(last.y1, b.y1);
+					last.y2 = Math.max(last.y2, b.y2);
+				} else {
+					lines.push({ ...b });
+				}
+			}
+			for (const l of lines) {
+				const width = round2((l.y2 - l.y1) * 0.95);
+				const cy = round2((l.y1 + l.y2) / 2);
+				const xa = round2(l.x1 + width / 2);
+				const xb = round2(Math.max(xa, l.x2 - width / 2));
+				addStrokes.push({
+					page: slot.key,
+					stroke: { id: newId(), tool: 'highlighter', color, width, t: Date.now(), pts: xb > xa ? [xa, cy, 0.5, xb, cy, 0.5] : [xa, cy, 0.5], shape: 'line' },
+				});
+			}
+		}
+		if (!addStrokes.length) return;
+		this.commit({ addStrokes });
+		sel.removeAllRanges();
+		this.toolbar.setHasSelection(false);
+	}
+
+	private async copySelection(): Promise<void> {
+		const sel = this.selectionInPages();
+		if (!sel) return;
+		try {
+			await navigator.clipboard.writeText(sel.toString());
+			this.toast('Copied');
+		} catch {
+			this.host.notify('Could not copy the text.');
+		}
+	}
+
+	/** The link (if any) under a screen point. */
+	private async linkAt(clientX: number, clientY: number): Promise<LinkArea | null> {
+		const hit = this.pagePointAt(clientX, clientY, true);
+		if (!hit || hit.slot.entry.kind !== 'pdf' || !this.pdf) return null;
+		const slot = hit.slot;
+		if (!slot.links) {
+			try {
+				slot.links = await loadLinks(await this.pdf.getPage((slot.entry as { pdfIndex: number }).pdfIndex + 1));
+			} catch {
+				slot.links = [];
+			}
+		}
+		const pad = 2;
+		return slot.links.find((l) => hit.x >= l.x1 - pad && hit.x <= l.x2 + pad && hit.y >= l.y1 - pad && hit.y <= l.y2 + pad) ?? null;
+	}
+
+	private async followLink(link: LinkArea): Promise<void> {
+		if (link.url) {
+			if (isSafeUrl(link.url)) this.host.openUrl(link.url);
+			return;
+		}
+		const index = await resolveDest(this.pdf, link.dest);
+		if (index !== null) this.goToPdfPage(index);
 	}
 
 	// -----------------------------------------------------------------------
@@ -665,9 +1278,14 @@ export class PdfInkEditor {
 		this.listen(el, 'pointermove', (e) => this.onPointerMove(e), active);
 		this.listen(el, 'pointerup', (e) => this.onPointerUp(e));
 		this.listen(el, 'pointercancel', (e) => this.onPointerUp(e));
+		this.listen(el, 'pointerleave', () => this.setHover(null));
 		this.listen(el, 'wheel', (e) => this.onWheel(e), active);
 		this.listen(el, 'scroll', () => this.onScroll(), { passive: true });
-		this.listen(el, 'contextmenu', (e) => e.preventDefault());
+		this.listen(el, 'click', (e) => void this.onClick(e));
+		this.listen(el, 'contextmenu', (e) => {
+			e.preventDefault();
+			if (this.prefs.tool !== 'text') this.openPalette(e.clientX, e.clientY);
+		});
 		// Safari/iPadOS pinch gesture events (non-standard).
 		this.listen(el, 'gesturestart' as keyof HTMLElementEventMap, (e) => this.onGesture(e as unknown as GestureLike, 'start'), active);
 		this.listen(el, 'gesturechange' as keyof HTMLElementEventMap, (e) => this.onGesture(e as unknown as GestureLike, 'change'), active);
@@ -675,29 +1293,38 @@ export class PdfInkEditor {
 		const onVisibility = () => {
 			if (document.visibilityState === 'hidden') void this.flush();
 		};
+		const onSelection = () => {
+			if (this.prefs.tool === 'text') this.toolbar.setHasSelection(!!this.selectionInPages());
+		};
 		document.addEventListener('visibilitychange', onVisibility);
-		this.cleanup.push(() => document.removeEventListener('visibilitychange', onVisibility));
+		document.addEventListener('selectionchange', onSelection);
+		this.cleanup.push(() => {
+			document.removeEventListener('visibilitychange', onVisibility);
+			document.removeEventListener('selectionchange', onSelection);
+		});
 	}
 
 	private onScroll(): void {
+		this.lastScrollAt = performance.now();
 		if (this.scrollFrame) return;
 		this.scrollFrame = requestAnimationFrame(() => {
 			this.scrollFrame = 0;
 			this.updateIndicator();
 			this.pump();
+			this.handler?.viewChanged?.();
+			this.scheduleLive();
 		});
 	}
 
 	private onTouchStart(e: TouchEvent): void {
 		const stylus = Array.from(e.changedTouches).find(isStylus);
 		if (stylus) {
+			this.stylusSeen = true;
+			if (this.prefs.tool === 'text') return; // native text selection
 			e.preventDefault();
 			e.stopPropagation();
-			this.stylusSeen = true;
-			if (this.active?.source === 'pointer' && this.active.pointerType === 'pen') this.abortInput();
-			if (!this.active) {
-				this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target);
-			}
+			if (this.active?.source === 'pointer' && this.active.pointerType === 'pen') this.cancelInput();
+			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target);
 			return;
 		}
 		// Finger(s). While the Pencil is writing, a resting palm must not scroll.
@@ -718,7 +1345,7 @@ export class PdfInkEditor {
 			e.stopPropagation();
 			return;
 		}
-		if (Array.from(e.touches).some(isStylus)) {
+		if (this.prefs.tool !== 'text' && Array.from(e.touches).some(isStylus)) {
 			e.preventDefault();
 			e.stopPropagation();
 			return;
@@ -737,7 +1364,7 @@ export class PdfInkEditor {
 				return;
 			}
 		}
-		if (Array.from(e.changedTouches).some(isStylus)) {
+		if (this.prefs.tool !== 'text' && Array.from(e.changedTouches).some(isStylus)) {
 			e.preventDefault();
 			e.stopPropagation();
 			return;
@@ -745,31 +1372,64 @@ export class PdfInkEditor {
 		this.trackFingers(e, 'end');
 	}
 
-	/** Two-finger tap = undo, three-finger tap = redo (finger touches only). */
+	/**
+	 * Finger taps: one finger = follow a link (or, if turned on, switch to the
+	 * eraser); two fingers = undo; three fingers = redo.
+	 */
 	private trackFingers(e: TouchEvent, phase: 'start' | 'move' | 'end'): void {
-		const now = Date.now();
+		const now = performance.now();
 		for (const t of Array.from(e.changedTouches)) {
 			if (phase === 'end') this.fingers.delete(t.identifier);
 			else this.fingers.set(t.identifier, [t.clientX, t.clientY]);
 		}
-		if (!this.host.twoFingerUndo) return;
+		const fingers = Array.from(e.touches).filter((t) => !isStylus(t));
 		if (phase === 'start') {
-			if (!this.tap) this.tap = { start: now, max: 0, pos: new Map(), moved: false };
-			for (const t of Array.from(e.changedTouches)) this.tap.pos.set(t.identifier, [t.clientX, t.clientY]);
-			this.tap.max = Math.max(this.tap.max, Array.from(e.touches).filter((t) => !isStylus(t)).length);
+			if (!this.tap) {
+				const first = e.changedTouches[0];
+				// A tap that stops a fling scroll is not a command.
+				const flinging = now - this.lastScrollAt < 120;
+				this.tap = { start: now, max: 0, pos: new Map(), moved: flinging || isPalm(first), x: first.clientX, y: first.clientY };
+			}
+			for (const t of Array.from(e.changedTouches)) {
+				this.tap.pos.set(t.identifier, [t.clientX, t.clientY]);
+				if (isPalm(t)) this.tap.moved = true;
+			}
+			this.tap.max = Math.max(this.tap.max, fingers.length);
 		} else if (phase === 'move' && this.tap) {
 			for (const t of Array.from(e.changedTouches)) {
 				const p = this.tap.pos.get(t.identifier);
-				if (p && Math.hypot(t.clientX - p[0], t.clientY - p[1]) > 12) this.tap.moved = true;
+				if (p && Math.hypot(t.clientX - p[0], t.clientY - p[1]) > TAP_MAX_MOVE_PX) this.tap.moved = true;
 			}
-		} else if (phase === 'end' && this.tap && Array.from(e.touches).filter((t) => !isStylus(t)).length === 0) {
+		} else if (phase === 'end' && this.tap && fingers.length === 0) {
 			const tap = this.tap;
 			this.tap = null;
-			if (!tap.moved && !this.pinch && now - tap.start < 350) {
-				if (tap.max === 2) this.undo();
-				else if (tap.max === 3) this.redo();
-			}
+			if (tap.moved || this.pinch || now - tap.start > TAP_MAX_MS) return;
+			if (tap.max === 1) void this.onFingerTap(tap.x, tap.y);
+			else if (tap.max === 2 && this.host.settings.twoFingerUndo) this.undo();
+			else if (tap.max === 3 && this.host.settings.twoFingerUndo) this.redo();
 		}
+	}
+
+	private async onFingerTap(clientX: number, clientY: number): Promise<void> {
+		const link = await this.linkAt(clientX, clientY);
+		if (link) {
+			await this.followLink(link);
+			return;
+		}
+		const tool = this.prefs.tool;
+		if (tool === 'lasso') {
+			(this.handlers.lasso as LassoHandler).clearSelection();
+			return;
+		}
+		if (this.host.settings.fingerTapToggle && (isInkTool(tool) || tool === 'eraser')) this.toggleEraser();
+	}
+
+	private async onClick(e: MouseEvent): Promise<void> {
+		// Desktop: links work in text mode, or with Ctrl/⌘ + click in any mode.
+		if (this.prefs.tool !== 'text' && !e.metaKey && !e.ctrlKey) return;
+		if (this.selectionInPages()) return;
+		const link = await this.linkAt(e.clientX, e.clientY);
+		if (link) await this.followLink(link);
 	}
 
 	private onPointerDown(e: PointerEvent): void {
@@ -778,8 +1438,8 @@ export class PdfInkEditor {
 		// scroll). Until the first stylus touch arrives we also accept pen pointer
 		// events, so drawing still works if touch events ever lack `touchType`.
 		if (e.pointerType === 'pen' && this.stylusSeen) return;
-		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		if (this.active) return;
+		if (e.pointerType === 'mouse' && (e.button !== 0 || e.metaKey || e.ctrlKey)) return;
+		if (this.active || this.prefs.tool === 'text') return;
 		const eraserButton = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
 		const pressure = e.pointerType === 'pen' ? pressureCurve(e.pressure) : 0.5;
 		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined)) return;
@@ -794,7 +1454,16 @@ export class PdfInkEditor {
 
 	private onPointerMove(e: PointerEvent): void {
 		const a = this.active;
-		if (!a || a.source !== 'pointer' || e.pointerId !== a.id) return;
+		if (!a) {
+			// Hover preview (mouse, or Apple Pencil hover on supported iPads).
+			if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && e.buttons === 0) {
+				const pageEl = (e.target as Element | null)?.closest?.('.pdf-ink-page') as HTMLElement | null;
+				const slot = pageEl ? this.slotMap.get(pageEl.dataset.key ?? '') : undefined;
+				this.setHover(slot ? { slot, clientX: e.clientX, clientY: e.clientY } : null);
+			}
+			return;
+		}
+		if (a.source !== 'pointer' || e.pointerId !== a.id) return;
 		const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
 		for (const ev of events.length ? events : [e]) {
 			this.moveInput(ev.clientX, ev.clientY, a.pointerType === 'pen' ? pressureCurve(ev.pressure) : 0.5);
@@ -806,6 +1475,14 @@ export class PdfInkEditor {
 		const a = this.active;
 		if (!a || a.source !== 'pointer' || e.pointerId !== a.id) return;
 		this.endInput();
+	}
+
+	private setHover(hover: PdfInkEditor['hover']): void {
+		const tool = this.prefs.tool;
+		const show = hover && (isInkTool(tool) || tool === 'eraser') ? hover : null;
+		if (!show && !this.hover) return;
+		this.hover = show;
+		this.scheduleLive();
 	}
 
 	private onWheel(e: WheelEvent): void {
@@ -852,6 +1529,12 @@ export class PdfInkEditor {
 		this.setZoom(target, p.x, p.y);
 	}
 
+	private toPagePoint(slot: PageSlot, clientX: number, clientY: number, pressure: number): PagePoint {
+		const r = slot.el.getBoundingClientRect();
+		const k = this.scaleOf(slot);
+		return { slot, x: round2((clientX - r.left) / k), y: round2((clientY - r.top) / k), pressure, clientX, clientY };
+	}
+
 	private beginInput(
 		source: ActiveInput['source'],
 		pointerType: string,
@@ -863,143 +1546,131 @@ export class PdfInkEditor {
 		toolOverride?: ToolId,
 	): boolean {
 		if (this.pinch || this.store.isReadOnly) return false;
+		const handler = this.handlers[toolOverride ?? this.prefs.tool];
+		if (!handler) return false;
 		const pageEl = (target instanceof Element ? target.closest('.pdf-ink-page') : null) as HTMLElement | null;
-		const slot = pageEl ? this.slots[Number(pageEl.dataset.index)] : null;
+		const slot = (pageEl && this.slotMap.get(pageEl.dataset.key ?? '')) || this.pagePointAt(clientX, clientY, true)?.slot;
 		if (!slot) return false;
-		const tool = toolOverride ?? this.prefs.tool;
-		const rect = slot.el.getBoundingClientRect();
-		const k = this.scaleOf(slot);
-		const x = round2((clientX - rect.left) / k);
-		const y = round2((clientY - rect.top) / k);
-		const style = tool === 'eraser' ? null : this.prefs[tool];
-		this.active = {
-			source, pointerType, id, slot, rect, tool,
-			color: style?.color ?? '#000000',
-			width: style ? WIDTHS[tool as InkTool][style.size] ?? WIDTHS[tool as InkTool][1] : 0,
-			pts: [x, y, pressure],
-			lastX: x,
-			lastY: y,
-			erased: [],
-		};
-		if (tool === 'eraser') this.eraseAlong(x, y);
-		this.scheduleLive();
+		this.palette?.close();
+		this.menu?.close();
+		this.hover = null;
+		const p = this.toPagePoint(slot, clientX, clientY, pressure);
+		this.active = { source, pointerType, id, handler, slot, last: p, lastX: clientX, lastY: clientY, anchorX: clientX, anchorY: clientY, travel: 0, holdTimer: 0 };
+		handler.begin(p);
+		this.armHold();
 		return true;
 	}
 
 	private moveInput(clientX: number, clientY: number, pressure: number): void {
 		const a = this.active;
 		if (!a) return;
-		a.rect = a.slot.el.getBoundingClientRect();
-		const k = this.scaleOf(a.slot);
-		const x = round2((clientX - a.rect.left) / k);
-		const y = round2((clientY - a.rect.top) / k);
-		if (a.tool === 'eraser') {
-			this.eraseAlong(x, y);
-		} else {
-			// Ignore sub-pixel jitter.
-			const minDist = 0.4 / k;
-			if (Math.hypot(x - a.lastX, y - a.lastY) < minDist) return;
-			a.pts.push(x, y, pressure);
+		const p = this.toPagePoint(a.slot, clientX, clientY, pressure);
+		a.travel += Math.hypot(clientX - a.lastX, clientY - a.lastY);
+		a.lastX = clientX;
+		a.lastY = clientY;
+		a.last = p;
+		if (Math.hypot(clientX - a.anchorX, clientY - a.anchorY) > HOLD_TOLERANCE_PX) {
+			a.anchorX = clientX;
+			a.anchorY = clientY;
+			this.armHold();
 		}
-		a.lastX = x;
-		a.lastY = y;
-		this.scheduleLive();
+		a.handler.move(p);
 	}
 
-	private eraseAlong(x: number, y: number): void {
-		const a = this.active!;
-		const radius = ERASER_RADIUS_PX / this.scaleOf(a.slot);
-		const hits = new Set<string>();
-		for (const s of this.doc.strokes(a.slot.index)) {
-			if (eraserHitsStroke(s, a.lastX, a.lastY, x, y, radius)) hits.add(s.id);
+	/** Restarts the "held still" timer. */
+	private armHold(): void {
+		const a = this.active;
+		if (!a) return;
+		window.clearTimeout(a.holdTimer);
+		a.holdTimer = window.setTimeout(() => this.onHold(a), HOLD_MS);
+	}
+
+	private onHold(a: ActiveInput): void {
+		if (this.active !== a) return;
+		if (a.travel < PALETTE_MAX_TRAVEL_PX && this.host.settings.holdPalette) {
+			// Held still where it touched down: open the tool palette at the tip.
+			const { clientX, clientY } = a.last;
+			this.cancelInput();
+			this.openPalette(clientX, clientY);
+			return;
 		}
-		if (!hits.size) return;
-		a.erased.push(...this.doc.removeByIds(hits));
-		this.redrawInk(a.slot);
+		a.handler.hold?.(a.last);
 	}
 
 	private endInput(): void {
 		const a = this.active;
 		if (!a) return;
 		this.active = null;
-		this.clearLive();
-		if (a.tool === 'eraser') {
-			if (a.erased.length) {
-				this.history.push({ kind: 'erase', removed: a.erased });
-				this.refreshToolbar();
-				this.saveSoon();
-			}
-			return;
-		}
-		const stroke: InkStroke = {
-			id: newStrokeId(),
-			tool: a.tool,
-			color: a.color,
-			width: a.width,
-			t: Date.now(),
-			pts: a.pts,
-		};
-		this.doc.add(a.slot.index, stroke);
-		this.history.push({ kind: 'add', page: a.slot.index, stroke });
-		this.drawCommitted(a.slot, stroke);
-		this.refreshToolbar();
-		this.saveSoon();
+		window.clearTimeout(a.holdTimer);
+		a.handler.end();
 	}
 
-	/** Drops the current input without committing (used when touch takes over from pointer). */
-	private abortInput(): void {
+	private cancelInput(): void {
 		const a = this.active;
 		if (!a) return;
 		this.active = null;
-		if (a.erased.length) {
-			this.history.push({ kind: 'erase', removed: a.erased });
-			this.saveSoon();
-		}
-		this.clearLive();
+		window.clearTimeout(a.holdTimer);
+		a.handler.cancel();
 	}
 
+	// -----------------------------------------------------------------------
+	// Live layer (strokes being drawn, lasso, laser, hover cursor)
+	// -----------------------------------------------------------------------
+
 	private scheduleLive(): void {
-		if (this.liveFrame) return;
+		if (this.liveFrame || this.closed) return;
 		this.liveFrame = requestAnimationFrame(() => {
 			this.liveFrame = 0;
 			this.drawLive();
 		});
 	}
 
-	private clearLive(): void {
-		cancelAnimationFrame(this.liveFrame);
-		this.liveFrame = 0;
-		const ctx = this.live.getContext('2d');
-		if (!ctx) return;
-		ctx.setTransform(1, 0, 0, 1, 0, 0);
-		ctx.clearRect(0, 0, this.live.width, this.live.height);
-	}
-
-	/** The stroke being drawn lives on one screen-sized overlay canvas. */
 	private drawLive(): void {
 		const ctx = this.live.getContext('2d');
-		const a = this.active;
 		if (!ctx) return;
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
 		ctx.clearRect(0, 0, this.live.width, this.live.height);
-		if (!a) return;
-		const stage = this.stage.getBoundingClientRect();
 		const d = this.liveDpr;
-		const ox = a.rect.left - stage.left;
-		const oy = a.rect.top - stage.top;
-		if (a.tool === 'eraser') {
-			ctx.setTransform(d, 0, 0, d, 0, 0);
+		const stage = this.stage.getBoundingClientRect();
+		const L: LiveDraw = {
+			ctx,
+			page: (slot) => {
+				const r = slot.el.getBoundingClientRect();
+				const k = this.scaleOf(slot);
+				ctx.setTransform(d * k, 0, 0, d * k, d * (r.left - stage.left), d * (r.top - stage.top));
+				return true;
+			},
+			screen: () => ctx.setTransform(d, 0, 0, d, 0, 0),
+			scaleOf: (slot) => this.scaleOf(slot),
+		};
+		const handler = this.handler;
+		handler?.drawLive?.(L);
+		// The eraser button on desktop pens draws through the eraser handler.
+		if (this.active && this.active.handler !== handler) this.active.handler.drawLive?.(L);
+
+		const hover = this.hover;
+		if (hover && !this.active) {
+			const tool = this.prefs.tool;
+			L.screen();
 			ctx.beginPath();
-			const k = this.scaleOf(a.slot);
-			ctx.arc(ox + a.lastX * k, oy + a.lastY * k, ERASER_RADIUS_PX, 0, Math.PI * 2);
-			ctx.strokeStyle = 'rgba(120,120,120,0.9)';
-			ctx.lineWidth = 1.5;
-			ctx.stroke();
-			return;
+			const x = hover.clientX - stage.left;
+			const y = hover.clientY - stage.top;
+			if (isInkTool(tool)) {
+				const style = this.prefs[tool];
+				const r = Math.max(1.5, ((WIDTHS[tool][style.size] ?? 2) * this.scaleOf(hover.slot)) / 2);
+				ctx.arc(x, y, r, 0, Math.PI * 2);
+				ctx.fillStyle = style.color;
+				ctx.globalAlpha = 0.55;
+				ctx.fill();
+				ctx.globalAlpha = 1;
+			} else {
+				ctx.arc(x, y, ERASER_RADIUS_PX, 0, Math.PI * 2);
+				ctx.strokeStyle = 'rgba(110,110,110,0.8)';
+				ctx.lineWidth = 1.2;
+				ctx.stroke();
+			}
 		}
-		const k = this.scaleOf(a.slot);
-		ctx.setTransform(d * k, 0, 0, d * k, d * ox, d * oy);
-		drawStroke(ctx, { tool: a.tool, color: a.color, width: a.width, pts: a.pts }, false);
+		if (handler?.animating?.()) this.scheduleLive();
 	}
 }
 

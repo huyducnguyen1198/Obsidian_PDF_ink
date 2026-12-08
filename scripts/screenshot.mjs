@@ -132,6 +132,19 @@ const annotations = [
 	},
 ];
 
+/** A fresh vault that ships plugins asks "Do you trust the author of this vault?" — it's our test vault. */
+async function trustTestVault(page) {
+	for (let i = 0; i < 10; i++) {
+		const trust = page.locator('.modal-container button', { hasText: 'Trust author' });
+		if (await trust.count()) {
+			await trust.first().click();
+			await page.waitForTimeout(500);
+			return;
+		}
+		await page.waitForTimeout(200);
+	}
+}
+
 // ------------------------------------------------------------------- run
 rmSync(work, { recursive: true, force: true });
 mkdirSync(join(vault, '.obsidian/plugins/pdf-ink'), { recursive: true });
@@ -161,6 +174,7 @@ try {
 		if (!page) await new Promise((r) => setTimeout(r, 500));
 	}
 	await page.waitForFunction(() => window.app?.workspace?.layoutReady, null, { timeout: 30000 });
+	await trustTestVault(page);
 	if (resolve(await page.evaluate(() => window.app.vault.adapter.basePath)).replace(/^\/private/, '') !== vault.replace(/^\/private/, '')) {
 		throw new Error('Obsidian did not open the demo vault');
 	}

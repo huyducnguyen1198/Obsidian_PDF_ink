@@ -34,6 +34,9 @@ proto.toggleClass = function (cls: string, on: boolean) {
 proto.hasClass = function (cls: string) {
 	return this.classList.contains(cls);
 };
+proto.removeClass = function (...cls: string[]) {
+	this.classList.remove(...cls);
+};
 proto.addClass = function (...cls: string[]) {
 	this.classList.add(...cls);
 };
@@ -58,7 +61,8 @@ class LocalStorageText implements TextStorage {
 
 const ICONS: Record<string, string> = {
 	'pen-line': '✎', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
-	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔',
+	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔', lasso: '◌', zap: 'ϟ', 'text-cursor': 'I',
+	'panel-left': '▤', 'file-plus-2': '⊕', hand: '✋', copy: '⧉', 'trash-2': '🗑', check: '✓',
 };
 
 async function main() {
@@ -67,6 +71,7 @@ async function main() {
 	const params = new URLSearchParams(location.search);
 	const pdfName = params.get('pdf') ?? 'sample.pdf';
 	const data = await (await fetch(pdfName)).arrayBuffer();
+	const settings = { twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, holdShapes: true, scribbleErase: true };
 	const editor = new PdfInkEditor(document.getElementById('app')!, {
 		pdfjs,
 		storage,
@@ -75,11 +80,13 @@ async function main() {
 		notify: (msg) => console.warn(msg),
 		prefs: clonePrefs(undefined),
 		savePrefs: () => {},
-		twoFingerUndo: true,
+		settings,
+		saveSettings: () => {},
 		isIOS: params.has('ios'),
+		openUrl: (url) => ((window as any).__openedUrls ??= []).push(url),
 	});
 	await editor.open(data, Number(params.get('page') ?? 0));
-	(window as any).__ink = { editor, storage, pdfName };
+	(window as any).__ink = { editor, storage, pdfName, settings, data: await (await fetch(pdfName)).arrayBuffer() };
 	document.body.dataset.ready = '1';
 }
 

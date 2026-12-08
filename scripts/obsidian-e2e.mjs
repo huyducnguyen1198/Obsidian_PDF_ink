@@ -7,8 +7,8 @@
 // Set OBSIDIAN_CDP=<port> to attach to an Obsidian you started yourself with
 // --user-data-dir=<workDir>/profile --remote-debugging-port=<port>.
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 
@@ -31,6 +31,11 @@ function setupVault() {
 	writeFileSync(join(vault, 'Welcome.md'), '# Welcome\n');
 	writeFileSync(join(vault, '.obsidian/community-plugins.json'), '["pdf-ink"]');
 	writeFileSync(join(profile, 'obsidian.json'), JSON.stringify({ vaults: { e2etestvault0001: { path: vault, ts: Date.now(), open: true } } }));
+	// Use the newest Obsidian app update you have installed (the version you actually run),
+	// not just the one bundled with the .app.
+	const support = join(homedir(), 'Library/Application Support/obsidian');
+	const asar = existsSync(support) ? readdirSync(support).filter((f) => /^obsidian-[\d.]+\.asar$/.test(f)).sort().pop() : null;
+	if (asar) copyFileSync(join(support, asar), join(profile, asar));
 }
 
 async function connect() {
@@ -42,6 +47,19 @@ async function connect() {
 		}
 	}
 	throw new Error(`Could not connect to Obsidian on port ${port}`);
+}
+
+/** A fresh vault that ships plugins asks "Do you trust the author of this vault?" — it's our test vault. */
+async function trustTestVault(page) {
+	for (let i = 0; i < 10; i++) {
+		const trust = page.locator('.modal-container button', { hasText: 'Trust author' });
+		if (await trust.count()) {
+			await trust.first().click();
+			await page.waitForTimeout(500);
+			return;
+		}
+		await page.waitForTimeout(200);
+	}
 }
 
 let child = null;
@@ -68,6 +86,7 @@ try {
 	}
 	if (!page) throw new Error('Obsidian window not found');
 	await page.waitForFunction(() => window.app?.workspace?.layoutReady, null, { timeout: 30000 });
+	await trustTestVault(page);
 
 	// Safety: only ever touch the throw-away vault.
 	const basePath = await page.evaluate(() => window.app.vault.adapter.basePath);
@@ -103,7 +122,9 @@ try {
 	});
 	await page.waitForSelector('.pdf-ink-page canvas.pdf-ink-pdf', { timeout: 15000 });
 	check((await page.evaluate(() => window.app.workspace.activeLeaf.view.getViewType())) === 'pdf-ink', 'opening Lecture.pdf shows the PDF Ink view');
-	check((await page.locator('.pdf-ink-toolbar svg').count()) >= 8, 'toolbar icons rendered (Obsidian icon set)');
+	const blank = await page.evaluate(() => [...document.querySelectorAll('.pdf-ink-toolbar .pdf-ink-btn')].filter((b) => !b.querySelector('svg')).map((b) => b.getAttribute('aria-label')));
+	check(blank.length === 0, `every toolbar button has an icon${blank.length ? ' — missing: ' + blank.join(', ') : ''}`);
+	console.log(`  (pdf.js ${await page.evaluate(() => window.pdfjsLib?.version ?? '?')})`);
 
 	// Write with the mouse.
 	const box = await page.locator('.pdf-ink-page').first().boundingBox();
@@ -117,6 +138,24 @@ try {
 	const data = existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, 'utf8')) : null;
 	check(data?.pages?.['1']?.length === 1, 'the file holds 1 editable stroke on page 1');
 	await page.screenshot({ path: join(shots, 'obsidian-1-written.png') });
+
+	// Gestures menu, text selection, adding a page, export.
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	check((await page.locator('.pdf-ink-gesture-menu input').count()) === 5, 'Gestures menu opens with 5 switches');
+	await page.keyboard.press('Escape');
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Select text"]').click();
+	const spans = await page.waitForSelector('.pdf-ink-page .textLayer span', { timeout: 10000 }).then(() => true).catch(() => false);
+	check(spans, "text selection works with Obsidian's pdf.js (text layer rendered)");
+	await page.locator('.pdf-ink-toolbar button[aria-label="Pen"]').click();
+	await page.evaluate(() => window.app.commands.executeCommandById('pdf-ink:add-page-after'));
+	await page.waitForFunction(() => document.querySelectorAll('.pdf-ink-page').length === 5, null, { timeout: 5000 });
+	await page.waitForFunction(() => document.querySelector('.pdf-ink-status')?.textContent === 'Saved', null, { timeout: 8000 });
+	check(JSON.parse(readFileSync(sidecar, 'utf8')).inserted?.length === 1, '"Add a page" command adds a page (saved in the ink file)');
+	await page.evaluate(() => window.app.commands.executeCommandById('pdf-ink:export-annotated-pdf'));
+	const exportedPath = join(vault, 'Lecture (annotated).pdf');
+	for (let i = 0; i < 40 && !existsSync(exportedPath); i++) await page.waitForTimeout(250);
+	check(existsSync(exportedPath) && readFileSync(exportedPath).subarray(0, 5).toString() === '%PDF-', '"Export annotated PDF" writes Lecture (annotated).pdf');
+	await page.screenshot({ path: join(shots, 'obsidian-1b-v2.png') });
 
 	// Rename/move the PDF: the ink file must follow.
 	await page.evaluate(async () => {
@@ -133,7 +172,7 @@ try {
 	await page.mouse.up();
 	await page.waitForFunction(() => document.querySelector('.pdf-ink-status')?.textContent === 'Saved', null, { timeout: 8000 });
 	const moved = JSON.parse(readFileSync(join(vault, 'Notes/Lecture (week 1).pdf.ink.json'), 'utf8'));
-	check(moved.pages['1'].length === 2 && !existsSync(sidecar), 'new strokes save to the moved ink file');
+	check(Object.values(moved.pages).flat().length === 2 && !existsSync(sidecar), 'new strokes save to the moved ink file');
 
 	// Close and reopen: ink is back.
 	await page.evaluate(() => window.app.workspace.activeLeaf.detach());

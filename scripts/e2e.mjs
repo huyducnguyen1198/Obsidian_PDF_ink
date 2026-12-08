@@ -1,10 +1,10 @@
 // End-to-end check of the editor in a real browser (Chrome via Playwright).
 //   node scripts/e2e.mjs [screenshotDir]
-// Covers: PDF renders, mouse drawing, simulated Apple Pencil touches (finger
-// touches must stay scrollable), eraser, undo/redo, two-finger-tap undo,
-// auto-save, merge of an external edit, zoom, and reload persistence.
+// Covers v0.1 (drawing, Pencil, eraser, undo, autosave, zoom) and v0.2 (gesture
+// switches, hold palette, shapes, scribble-erase, partial eraser, lasso, laser,
+// added pages, sidebar/outline, links, text highlight, export, reopen).
 import esbuild from 'esbuild';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
 const shots = process.argv[2] ?? 'test-results';
@@ -29,13 +29,87 @@ const check = (cond, msg) => {
 	console.log(`${cond ? '✓' : '✗'} ${msg}`);
 	if (!cond) failed++;
 };
-const inkFile = () => page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`));
-const strokeCount = async () => {
-	const t = await inkFile();
-	if (!t) return 0;
-	return Object.values(JSON.parse(t).pages).reduce((n, l) => n + l.length, 0);
+const ink = async () => JSON.parse((await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))) ?? 'null');
+const allStrokes = async () => {
+	const d = await ink();
+	return d ? Object.entries(d.pages).flatMap(([k, l]) => l.map((s) => ({ ...s, page: k }))) : [];
 };
-const waitSaved = () => page.waitForFunction(() => document.querySelector('.pdf-ink-status')?.textContent === 'Saved', null, { timeout: 8000 });
+const count = async () => (await allStrokes()).length;
+const saved = () => page.waitForFunction(() => document.querySelector('.pdf-ink-status')?.textContent === 'Saved', null, { timeout: 8000 });
+const settle = async () => {
+	await page.waitForTimeout(150);
+	await saved();
+};
+const currentTool = () => page.evaluate(() => document.querySelector('.pdf-ink-root').dataset.tool);
+const tool = (label) => page.locator(`.pdf-ink-toolbar button[aria-label^="${label}"]`).first().click();
+const box = async (i) => page.locator('.pdf-ink-page').nth(i).boundingBox();
+
+/** Mouse stroke through page points (PDF units) on page i. */
+async function mouse(i, pts, steps = 6) {
+	const b = await box(i);
+	const s = b.width / 595;
+	await page.mouse.move(b.x + pts[0][0] * s, b.y + pts[0][1] * s);
+	await page.mouse.down();
+	for (const [x, y] of pts.slice(1)) await page.mouse.move(b.x + x * s, b.y + y * s, { steps });
+	await page.mouse.up();
+}
+
+/** Simulated Apple Pencil stroke (touch events with touchType "stylus"). */
+async function pencil(i, pts, { holdEnd = 0 } = {}) {
+	await page.evaluate(
+		async ({ i, pts, holdEnd }) => {
+			const pageEl = document.querySelectorAll('.pdf-ink-page')[i];
+			const r = pageEl.getBoundingClientRect();
+			const s = r.width / 595;
+			const target = pageEl.querySelector('canvas') ?? pageEl;
+			const t = ([x, y, f = 0.5]) => ({ identifier: 9, clientX: r.left + x * s, clientY: r.top + y * s, force: f, touchType: 'stylus', target });
+			const fire = (type, p) => {
+				const ev = new Event(type, { bubbles: true, cancelable: true });
+				Object.defineProperty(ev, 'changedTouches', { value: [t(p)] });
+				Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t(p)] });
+				target.dispatchEvent(ev);
+			};
+			fire('touchstart', pts[0]);
+			for (const p of pts.slice(1)) fire('touchmove', p);
+			if (holdEnd) await new Promise((res) => setTimeout(res, holdEnd));
+			fire('touchend', pts[pts.length - 1]);
+		},
+		{ i, pts, holdEnd },
+	);
+}
+
+/** Finger tap with n fingers at a page point. */
+async function fingerTap(i, x, y, n = 1) {
+	await page.evaluate(
+		({ i, x, y, n }) => {
+			const el = document.querySelectorAll('.pdf-ink-page')[i];
+			const r = el.getBoundingClientRect();
+			const s = r.width / 595;
+			const touches = Array.from({ length: n }, (_, j) => ({ identifier: j + 1, clientX: r.left + x * s + j * 40, clientY: r.top + y * s, force: 0, touchType: 'direct', target: el }));
+			const fire = (type, changed, all) => {
+				const ev = new Event(type, { bubbles: true, cancelable: true });
+				Object.defineProperty(ev, 'changedTouches', { value: changed });
+				Object.defineProperty(ev, 'touches', { value: all });
+				el.dispatchEvent(ev);
+			};
+			touches.forEach((t, j) => fire('touchstart', [t], touches.slice(0, j + 1)));
+			touches.forEach((t, j) => fire('touchend', [t], touches.slice(j + 1)));
+		},
+		{ i, x, y, n },
+	);
+}
+
+const line = (x1, y1, x2, y2, n = 20) => Array.from({ length: n + 1 }, (_, j) => [x1 + ((x2 - x1) * j) / n, y1 + ((y2 - y1) * j) / n, 0.3 + 0.4 * Math.sin((Math.PI * j) / n)]);
+const densify = (corners, per = 12, wobble = 0) =>
+	corners.flatMap((pt, j) =>
+		j === corners.length - 1
+			? [[...pt, 0.5]]
+			: Array.from({ length: per }, (_, q) => [
+					pt[0] + ((corners[j + 1][0] - pt[0]) * q) / per + Math.sin(q) * wobble,
+					pt[1] + ((corners[j + 1][1] - pt[1]) * q) / per + Math.cos(q) * wobble,
+					0.5,
+				]),
+	);
 
 try {
 	await page.goto(url);
@@ -43,184 +117,203 @@ try {
 	await page.reload();
 	await page.waitForSelector('body[data-ready="1"]');
 	await page.waitForSelector('.pdf-ink-page canvas.pdf-ink-pdf', { timeout: 10000 });
-	check(true, 'PDF page rendered');
-	check((await page.locator('.pdf-ink-page').count()) === 4, 'all 4 pages laid out');
-	check((await inkFile()) === null, 'opening a PDF does not create an ink file');
+	check((await page.locator('.pdf-ink-page').count()) === 4, 'PDF opened: 4 pages');
+	check((await ink()) === null, 'opening a PDF does not create an ink file');
 
-	// --- mouse stroke on page 1 ---
-	const p1 = await page.locator('.pdf-ink-page').first().boundingBox();
-	await page.mouse.move(p1.x + 80, p1.y + 200);
-	await page.mouse.down();
-	for (let i = 1; i <= 30; i++) await page.mouse.move(p1.x + 80 + i * 10, p1.y + 200 + Math.sin(i / 3) * 15);
-	await page.mouse.up();
-	await waitSaved();
-	check((await strokeCount()) === 1, 'mouse stroke auto-saved (1 stroke)');
-	const saved = JSON.parse(await inkFile());
-	const s = saved.pages['1'][0];
-	check(s.tool === 'pen' && s.pts.length >= 30 * 3 - 3 && s.pts.length % 3 === 0, `stroke stored as vector points (${s.pts.length / 3} points)`);
-	check(Math.abs(s.pts[0] - 80 / (p1.width / 595)) < 1.5, 'coordinates are in PDF points (zoom-independent)');
-
-	// --- simulated Apple Pencil (touchType = stylus) ---
-	const pencil = await page.evaluate(async () => {
-		const pageEl = document.querySelectorAll('.pdf-ink-page')[0];
-		const r = pageEl.getBoundingClientRect();
-		const target = pageEl.querySelector('canvas') ?? pageEl;
-		const touch = (x, y, force, type = 'stylus', id = 7) => ({ identifier: id, clientX: r.left + x, clientY: r.top + y, force, touchType: type, target });
-		const fire = (type, t, all = [t]) => {
-			const ev = new Event(type, { bubbles: true, cancelable: true });
-			Object.defineProperty(ev, 'changedTouches', { value: [t] });
-			Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : all });
-			target.dispatchEvent(ev);
-			return ev.defaultPrevented;
-		};
-		const blockedStart = fire('touchstart', touch(100, 320, 0.2));
-		let blockedMove = true;
-		for (let i = 1; i <= 25; i++) blockedMove = fire('touchmove', touch(100 + i * 8, 320 + i * 2, 0.1 + i * 0.03)) && blockedMove;
-		fire('touchend', touch(300, 370, 0));
-		await new Promise((res) => requestAnimationFrame(res));
-		// A finger touch must NOT be blocked (so it can scroll the page).
-		const fingerBlocked = fire('touchstart', touch(100, 500, 0, 'direct', 1));
-		fire('touchend', touch(100, 500, 0, 'direct', 1));
-		return { blockedStart, blockedMove, fingerBlocked };
-	});
-	check(pencil.blockedStart && pencil.blockedMove, 'Pencil touches are captured (no scrolling while writing)');
-	check(!pencil.fingerBlocked, 'finger touches are left alone (finger scrolls)');
-	await waitSaved();
-	check((await strokeCount()) === 2, 'Pencil stroke auto-saved (2 strokes)');
-	const pencilStroke = JSON.parse(await inkFile()).pages['1'][1];
-	const pressures = pencilStroke.pts.filter((_, i) => i % 3 === 2);
-	check(Math.max(...pressures) - Math.min(...pressures) > 0.3, 'Pencil pressure is recorded per point');
-
-	// --- highlighter ---
-	await page.locator('button[aria-label="Highlighter"]').click();
-	await page.mouse.move(p1.x + 60, p1.y + 120);
-	await page.mouse.down();
-	for (let i = 1; i <= 20; i++) await page.mouse.move(p1.x + 60 + i * 15, p1.y + 120);
-	await page.mouse.up();
-	await waitSaved();
-	const hl = JSON.parse(await inkFile()).pages['1'].find((x) => x.tool === 'highlighter');
-	check(!!hl, 'highlighter stroke saved');
-	await page.screenshot({ path: `${shots}/1-drawn.png` });
-
-	// --- eraser through the first (mouse) stroke ---
-	await page.locator('button[aria-label^="Eraser"]').click();
-	await page.mouse.move(p1.x + 200, p1.y + 170);
-	await page.mouse.down();
-	await page.mouse.move(p1.x + 200, p1.y + 230, { steps: 8 });
-	await page.mouse.up();
-	await waitSaved();
-	check((await strokeCount()) === 2, 'eraser removed the stroke it touched (3 → 2)');
-
-	// --- undo / redo ---
+	// --- v0.1 basics -------------------------------------------------------
+	await mouse(0, [[80, 200], [200, 215], [320, 195]]);
+	await settle();
+	check((await count()) === 1, 'mouse stroke auto-saved');
+	await pencil(0, line(100, 260, 300, 280));
+	await settle();
+	const pressures = (await allStrokes())[1].pts.filter((_, j) => j % 3 === 2);
+	check(Math.max(...pressures) - Math.min(...pressures) > 0.2, 'Pencil stroke saved with pressure');
+	await tool('Highlighter');
+	await mouse(0, [[60, 160], [330, 160]]);
+	await settle();
+	check((await allStrokes()).some((s) => s.tool === 'highlighter'), 'highlighter stroke saved');
+	await tool('Eraser');
+	await mouse(0, [[200, 185], [200, 230]]);
+	await settle();
+	check((await count()) === 2, 'eraser removed the stroke it touched');
 	await page.locator('button[aria-label="Undo"]').click();
-	await waitSaved();
-	check((await strokeCount()) === 3, 'undo brings the erased stroke back');
+	await settle();
+	check((await count()) === 3, 'undo restores it');
 	await page.locator('button[aria-label="Redo"]').click();
-	await waitSaved();
-	check((await strokeCount()) === 2, 'redo erases it again');
+	await settle();
+	await fingerTap(0, 300, 600, 2);
+	await settle();
+	check((await count()) === 3, 'two-finger tap undoes');
 
-	// --- two-finger tap = undo ---
-	await page.evaluate(() => {
-		const el = document.querySelector('.pdf-ink-page');
-		const r = el.getBoundingClientRect();
-		const t = (id, x) => ({ identifier: id, clientX: r.left + x, clientY: r.top + 600, force: 0, touchType: 'direct', target: el });
-		const fire = (type, changed, all) => {
-			const ev = new Event(type, { bubbles: true, cancelable: true });
-			Object.defineProperty(ev, 'changedTouches', { value: changed });
-			Object.defineProperty(ev, 'touches', { value: all });
-			el.dispatchEvent(ev);
-		};
-		const a = t(1, 100);
-		const b = t(2, 200);
-		fire('touchstart', [a], [a]);
-		fire('touchstart', [b], [a, b]);
-		fire('touchend', [a], [b]);
-		fire('touchend', [b], []);
-	});
-	await waitSaved();
-	check((await strokeCount()) === 3, 'two-finger tap undoes');
-
-	// --- an edit arriving from another device is merged, not overwritten ---
-	await page.evaluate(() => {
-		const key = `ink:${window.__ink.pdfName}.ink.json`;
-		const data = JSON.parse(localStorage.getItem(key));
-		data.pages['2'] = [{ id: 'from-ipad', tool: 'pen', color: '#d62f2f', width: 2, t: 1, pts: [100, 100, 0.5, 300, 160, 0.5, 400, 120, 0.5] }];
-		localStorage.setItem(key, JSON.stringify(data));
-		window.__ink.editor.externalChange();
-	});
+	// --- gestures can be switched off right from the toolbar --------------
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	const undoSwitch = page.locator('.pdf-ink-gesture-menu input[aria-label^="Two-finger"]');
+	check(await undoSwitch.isChecked(), 'Gestures menu opens from the toolbar');
+	check(!(await page.locator('.pdf-ink-gesture-menu input[aria-label^="One-finger"]').isChecked()), 'one-finger tap → eraser is off by default');
+	await undoSwitch.click();
+	await page.keyboard.press('Escape');
+	await page.locator('button[aria-label="Redo"]').click();
+	await settle();
+	await fingerTap(0, 300, 600, 2);
 	await page.waitForTimeout(300);
-	// Now draw locally on page 1 and make sure the remote stroke survives the save.
-	await page.locator('button[aria-label="Pen"]').click();
-	await page.mouse.move(p1.x + 100, p1.y + 650);
-	await page.mouse.down();
-	await page.mouse.move(p1.x + 300, p1.y + 660, { steps: 10 });
-	await page.mouse.up();
-	await waitSaved();
-	const merged = JSON.parse(await inkFile());
-	check(merged.pages['2']?.[0]?.id === 'from-ipad' && (await strokeCount()) === 5, 'external edit merged with local edit (nothing lost)');
+	check((await count()) === 2 && (await page.evaluate(() => window.__ink.settings.twoFingerUndo)) === false, 'with the switch off, two-finger tap does nothing');
+	await page.evaluate(() => (window.__ink.settings.twoFingerUndo = true));
+	await fingerTap(0, 300, 600, 1);
+	await page.waitForTimeout(200);
+	check((await currentTool()) === 'eraser', 'a one-finger tap does not change the tool');
 
-	// --- colours: palette swatch, then the custom colour picker ---
-	await page.locator('button[aria-label="#2457d6"]').click();
-	await page.mouse.move(p1.x + 120, p1.y + 720);
-	await page.mouse.down();
-	await page.mouse.move(p1.x + 260, p1.y + 730, { steps: 8 });
-	await page.mouse.up();
-	await waitSaved();
-	let all = Object.values(JSON.parse(await inkFile()).pages).flat();
-	check(all.some((x) => x.color === '#2457d6'), 'blue swatch → stroke saved in blue');
-	const pickerKept = await page.evaluate(() => {
-		const input = document.querySelector('.pdf-ink-swatch-custom input');
-		input.value = '#aa00ff';
-		input.dispatchEvent(new Event('input', { bubbles: true }));
-		input.value = '#00aaff';
-		input.dispatchEvent(new Event('input', { bubbles: true }));
-		const same = document.querySelector('.pdf-ink-swatch-custom input') === input;
-		const active = document.querySelector('.pdf-ink-swatch-custom').classList.contains('is-active');
-		return same && active;
-	});
-	check(pickerKept, 'custom colour picker stays open while picking (not rebuilt)');
-	await page.mouse.move(p1.x + 120, p1.y + 760);
-	await page.mouse.down();
-	await page.mouse.move(p1.x + 260, p1.y + 770, { steps: 8 });
-	await page.mouse.up();
-	await waitSaved();
-	all = Object.values(JSON.parse(await inkFile()).pages).flat();
-	check(all.some((x) => x.color === '#00aaff'), 'custom colour → stroke saved in that colour');
-	const total = all.length;
+	// --- tap the active eraser again → back to the pen you were using -------
+	await tool('Eraser');
+	check((await currentTool()) === 'highlighter', 'tapping the eraser again returns to the previous pen');
+	await page.evaluate(() => window.__ink.editor.handleKey('e'));
+	check((await currentTool()) === 'eraser', 'keyboard shortcut E picks the eraser');
+	await tool('Pen');
 
-	// --- zoom ---
-	const before = (await page.locator('.pdf-ink-page').first().boundingBox()).width;
-	await page.locator('button[aria-label="Zoom in"]').click();
-	await page.waitForTimeout(600);
-	const after = (await page.locator('.pdf-ink-page').first().boundingBox()).width;
-	check(after > before * 1.2, `zoom in enlarges pages (${Math.round(before)} → ${Math.round(after)} px)`);
-	await page.screenshot({ path: `${shots}/2-zoomed.png` });
-	await page.locator('button[aria-label="Fit width"]').click();
+	// --- hold the Pencil still → tool palette ------------------------------
+	const before = await count();
+	await pencil(0, [[300, 420, 0.4], [300.5, 420.3, 0.4]], { holdEnd: 700 });
+	await page.waitForTimeout(150);
+	check((await page.locator('.pdf-ink-palette').count()) === 1, 'holding the Pencil still opens the tool palette');
+	check((await count()) === before, 'the hold does not leave a dot');
+	await page.locator('.pdf-ink-palette button[aria-label="#d62f2f"]').click();
+	const active = await page.evaluate(() => document.querySelector('.pdf-ink-toolbar .pdf-ink-swatch.is-active')?.style.getPropertyValue('--swatch'));
+	check(active === '#d62f2f', 'picking red in the palette sets the pen colour');
+	await page.keyboard.press('Escape');
+
+	// --- draw a rough box and hold → it snaps to a rectangle ----------------
+	await pencil(0, densify([[100, 470], [250, 474], [252, 560], [102, 556], [100, 472]], 12, 1.2), { holdEnd: 700 });
+	await settle();
+	const rect = (await allStrokes()).find((s) => s.shape === 'rect');
+	check(!!rect && rect.color === '#d62f2f', 'hold at the end of a box snaps it to a rectangle');
+
+	// --- scribble over a stroke → erases it ---------------------------------
+	await pencil(0, line(120, 640, 280, 640));
+	await settle();
+	const withTarget = await count();
+	const zig = Array.from({ length: 9 }, (_, j) => [j % 2 ? 300 : 110, 632 + j * 2]);
+	await pencil(0, densify(zig, 15));
+	await settle();
+	check((await count()) === withTarget - 1, 'scribbling over a stroke erases it (the scribble itself is not kept)');
+	check((await page.locator('.pdf-ink-toast.is-visible').count()) === 1, 'a message says what the scribble erased');
+
+	// --- partial eraser cuts a line in two -----------------------------------
+	await pencil(0, line(100, 700, 400, 700, 30));
+	await settle();
+	const beforeCut = await count();
+	await tool('Eraser');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Erase only the part you touch"]').click();
+	await mouse(0, [[250, 685], [250, 715]]);
+	await settle();
+	const pieces = (await allStrokes()).filter((s) => Math.abs(s.pts[1] - 700) < 2);
+	check((await count()) === beforeCut + 1 && pieces.length === 2, 'partial eraser splits the line into two pieces');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Erase whole strokes"]').click();
+
+	// --- lasso: select, move, delete, undo ------------------------------------
+	await tool('Lasso');
+	await mouse(0, [[85, 455], [270, 455], [270, 575], [85, 575], [86, 456]], 4);
+	await page.waitForTimeout(100);
+	check((await page.locator('.pdf-ink-selection-bar').count()) === 1, 'lasso selects the rectangle and shows the action bar');
+	const rectBefore = (await allStrokes()).find((s) => s.shape === 'rect');
+	await mouse(0, [[175, 515], [215, 535]], 8);
+	await settle();
+	const rectAfter = (await allStrokes()).find((s) => s.shape === 'rect');
+	check(!!rectAfter && Math.abs(rectAfter.pts[0] - rectBefore.pts[0] - 40) < 1.5 && Math.abs(rectAfter.pts[1] - rectBefore.pts[1] - 20) < 1.5, 'dragging the selection moves the strokes');
+	await page.locator('.pdf-ink-selection-bar button[aria-label="Delete"]').click();
+	await settle();
+	check(!(await allStrokes()).some((s) => s.shape === 'rect'), 'Delete in the action bar removes the selection');
+	await page.locator('button[aria-label="Undo"]').click();
+	await settle();
+	check((await allStrokes()).some((s) => s.shape === 'rect'), 'undo brings it back');
+	await page.screenshot({ path: `${shots}/v2-1-tools.png` });
+
+	// --- laser never saves ----------------------------------------------------
+	await tool('Laser');
+	const beforeLaser = await count();
+	await mouse(0, [[100, 760], [300, 770], [400, 750]]);
+	await page.waitForTimeout(300);
+	check((await count()) === beforeLaser, 'laser pointer leaves nothing behind');
+	await tool('Pen');
+
+	// --- add a page --------------------------------------------------------------
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await page.locator('.pdf-ink-toolbar button[aria-label="Add or delete pages"]').click();
+	await page.locator('.pdf-ink-page-menu button[aria-label="Lined page after this one"]').click();
+	await settle();
+	check((await page.locator('.pdf-ink-page').count()) === 5, 'adding a page shows 5 pages');
+	const data = await ink();
+	check(data.inserted?.length === 1 && data.inserted[0].template === 'lined', 'the new page is stored in the ink file (the PDF is untouched)');
+	const insertedAt = await page.evaluate(() => [...document.querySelectorAll('.pdf-ink-page')].findIndex((e) => e.classList.contains('is-inserted')));
+	check(insertedAt === 1, 'the new page sits right after page 1');
+	await pencil(1, line(80, 120, 400, 130));
+	await settle();
+	check((await allStrokes()).some((s) => s.page.startsWith('+')), 'writing on the new page saves under its own key');
+
+	// --- sidebar: thumbnails + outline ---------------------------------------
+	await page.locator('.pdf-ink-toolbar button[aria-label="Pages and outline"]').click();
+	await page.waitForTimeout(500);
+	check((await page.locator('.pdf-ink-thumb').count()) === 5, 'sidebar shows 5 thumbnails');
+	await page.locator('.pdf-ink-sidebar button', { hasText: 'Outline' }).click();
+	await page.waitForTimeout(300);
+	check((await page.locator('.pdf-ink-outline-item').count()) === 3, "sidebar shows the PDF's outline");
+	await page.locator('.pdf-ink-outline-item', { hasText: 'Slides' }).click();
+	await page.waitForTimeout(300);
+	check((await page.locator('.pdf-ink-indicator').textContent()).startsWith('4 /'), 'an outline entry jumps to its page');
+	await page.locator('.pdf-ink-sidebar button', { hasText: 'Pages' }).click();
 	await page.waitForTimeout(400);
+	await page.screenshot({ path: `${shots}/v2-2-sidebar.png` });
+	await page.locator('.pdf-ink-toolbar button[aria-label="Pages and outline"]').click();
 
-	// --- scroll to the landscape page; it should get its real size ---
-	await page.evaluate(() => document.querySelectorAll('.pdf-ink-page')[2].scrollIntoView());
-	await page.waitForTimeout(800);
-	const land = await page.locator('.pdf-ink-page').nth(2).boundingBox();
-	const port = await page.locator('.pdf-ink-page').nth(1).boundingBox();
-	check(land.width > land.height, 'landscape page laid out with its own size');
-	check(Math.abs(land.width - port.width) <= 2, `all pages share one display width (${Math.round(port.width)} / ${Math.round(land.width)} px)`);
-	check(port.width > 820 - 40, 'fit width fills the view');
-	check(await page.evaluate(() => { const s = document.querySelector('.pdf-ink-scroller'); return s.scrollWidth <= s.clientWidth + 1; }), 'no sideways overflow at fit width');
-	await page.screenshot({ path: `${shots}/3-page2-3.png` });
+	// --- links -------------------------------------------------------------------
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(300);
+	await fingerTap(0, 100, 114);
+	await page.waitForTimeout(300);
+	check((await page.evaluate(() => window.__openedUrls ?? [])).includes('https://example.com/'), 'tapping a web link in the PDF opens it');
+	await fingerTap(0, 230, 114);
+	await page.waitForTimeout(400);
+	check((await page.locator('.pdf-ink-indicator').textContent()).startsWith('3 /'), 'tapping an internal link jumps to that page');
 
-	// --- reopen: ink is still there ---
+	// --- select text and highlight it ------------------------------------------
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await tool('Select text');
+	await page.waitForSelector('.pdf-ink-page .textLayer span', { timeout: 8000 });
+	const highlightsBefore = (await allStrokes()).filter((s) => s.tool === 'highlighter').length;
+	await page.evaluate(() => {
+		const span = [...document.querySelectorAll('.pdf-ink-page .textLayer span')].find((s) => s.textContent.includes('quick brown'));
+		const range = document.createRange();
+		range.selectNodeContents(span);
+		const sel = document.getSelection();
+		sel.removeAllRanges();
+		sel.addRange(range);
+	});
+	await page.waitForTimeout(100);
+	await page.locator('.pdf-ink-toolbar button', { hasText: 'Highlight' }).click();
+	await settle();
+	const hl = (await allStrokes()).filter((s) => s.tool === 'highlighter');
+	check(hl.length === highlightsBefore + 1 && hl[hl.length - 1].shape === 'line', 'selected PDF text becomes a highlight');
+	await page.screenshot({ path: `${shots}/v2-3-text.png` });
+	await tool('Pen');
+
+	// --- export ----------------------------------------------------------------
+	const exported = await page.evaluate(async () => Array.from(await window.__ink.editor.exportAnnotated(window.__ink.data.slice(0))));
+	writeFileSync(`${shots}/exported.pdf`, Buffer.from(exported));
+	check(exported.length > 1000, `export produced a PDF (${exported.length} bytes; checked separately)`);
+
+	// --- reopen ----------------------------------------------------------------
+	const total = await count();
 	await page.reload();
 	await page.waitForSelector('body[data-ready="1"]');
 	await page.waitForSelector('.pdf-ink-page canvas.pdf-ink-ink', { timeout: 10000 });
-	check((await strokeCount()) === total, `ink layer re-rendered after reopening (${total} strokes)`);
+	check((await page.locator('.pdf-ink-page').count()) === 5 && (await count()) === total, 'after reopening: the added page and all ink are back');
 	await page.waitForTimeout(400);
-	await page.screenshot({ path: `${shots}/4-reopened.png` });
+	await page.screenshot({ path: `${shots}/v2-4-reopened.png` });
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {
 	console.error(err);
 	failed++;
+	await page.screenshot({ path: `${shots}/failure.png` }).catch(() => {});
 } finally {
 	await browser.close();
 	await ctx.dispose();

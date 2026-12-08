@@ -1,13 +1,19 @@
 /**
  * Ink data model + the on-disk sidecar format.
  *
- * Coordinates are stored in PDF page space at scale 1 (1 unit = 1 PDF point),
+ * Coordinates are stored in page space at scale 1 (1 unit = 1 PDF point),
  * origin at the page's top-left corner, y pointing down — i.e. exactly the
  * space of `page.getViewport({ scale: 1 })` in pdf.js. That keeps strokes
  * independent of zoom level, screen size and device.
+ *
+ * Pages are identified by a *page key*:
+ *   - "1", "2", …   the PDF's own pages (1-based page number)
+ *   - "+<id>"       a page inserted in PDF Ink (stored only in the sidecar;
+ *                   the PDF file is never modified)
  */
 
 export type InkTool = 'pen' | 'highlighter';
+export type ShapeKind = 'line' | 'rect' | 'ellipse' | 'triangle' | 'polygon';
 
 export interface InkStroke {
 	/** Unique, stable id (used for undo and for merging edits from other devices). */
@@ -21,57 +27,111 @@ export interface InkStroke {
 	t: number;
 	/** Flat list of points: [x0, y0, p0, x1, y1, p1, ...]; p = pressure 0..1. */
 	pts: number[];
+	/** Set for snapped shapes and straight lines: drawn as a constant-width line through `pts`. */
+	shape?: ShapeKind;
 }
 
-/** Strokes per page; key = 0-based page index. */
-export type InkPages = Map<number, InkStroke[]>;
+export type PageTemplate = 'blank' | 'lined' | 'grid' | 'dotted';
+export const PAGE_TEMPLATES: PageTemplate[] = ['blank', 'lined', 'grid', 'dotted'];
+
+/** A page added in PDF Ink (not part of the PDF). */
+export interface InsertedPage {
+	id: string;
+	/** PDF page key this page follows ("0" = before the first PDF page). */
+	after: string;
+	/** Order among pages inserted after the same PDF page (ascending). */
+	pos: number;
+	template: PageTemplate;
+	w: number;
+	h: number;
+	t: number;
+}
+
+/** Strokes per page; key = page key. */
+export type StrokeMap = Map<string, InkStroke[]>;
+
+export interface InkData {
+	strokes: StrokeMap;
+	inserted: InsertedPage[];
+}
+
+export interface PlacedStroke {
+	page: string;
+	stroke: InkStroke;
+	/** Position in the page's z-order; appended when absent. */
+	index?: number;
+}
 
 export interface RemovedStroke {
-	page: number;
+	page: string;
 	index: number;
 	stroke: InkStroke;
 }
 
+/** One undoable edit. Every tool expresses its result as a Change. */
+export interface Change {
+	addStrokes?: PlacedStroke[];
+	removeStrokes?: RemovedStroke[];
+	addPages?: InsertedPage[];
+	removePages?: InsertedPage[];
+}
+
 export const FORMAT_ID = 'obsidian-pdf-ink';
-export const FORMAT_VERSION = 1;
+export const FORMAT_VERSION = 2;
 
 export class IncompatibleInkVersionError extends Error {
 	constructor(public readonly version: number) {
-		super(`Ink file was written by a newer version of PDF Ink (format v${version}).`);
+		super(`Ink file was written by a newer version of PDF Ink (format v${version}). Update the plugin.`);
 		this.name = 'IncompatibleInkVersionError';
 	}
 }
 
 const EMPTY: readonly InkStroke[] = Object.freeze([]);
 
-export function newStrokeId(): string {
+export function newId(): string {
 	return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
+/** @deprecated use newId */
+export const newStrokeId = newId;
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;
+
+export const pdfPageKey = (index0: number) => String(index0 + 1);
+export const insertedPageKey = (id: string) => `+${id}`;
+
+export function isPdfPageKey(key: string): boolean {
+	return /^[1-9]\d*$/.test(key);
+}
 
 /**
  * In-memory ink for one PDF. `revision` increases on every local edit, which is
  * how the store knows there is something to save.
  */
 export class InkDocument {
-	readonly pages: InkPages = new Map();
+	readonly strokes: StrokeMap = new Map();
+	inserted: InsertedPage[] = [];
 	revision = 0;
 
-	strokes(page: number): readonly InkStroke[] {
-		return this.pages.get(page) ?? EMPTY;
+	strokesOn(page: string): readonly InkStroke[] {
+		return this.strokes.get(page) ?? EMPTY;
 	}
 
 	has(id: string): boolean {
-		for (const strokes of this.pages.values()) {
-			if (strokes.some((s) => s.id === id)) return true;
-		}
+		for (const list of this.strokes.values()) if (list.some((s) => s.id === id)) return true;
 		return false;
 	}
 
-	add(page: number, stroke: InkStroke, index?: number): void {
-		let list = this.pages.get(page);
-		if (!list) this.pages.set(page, (list = []));
+	find(id: string): { page: string; index: number; stroke: InkStroke } | null {
+		for (const [page, list] of this.strokes) {
+			const index = list.findIndex((s) => s.id === id);
+			if (index >= 0) return { page, index, stroke: list[index] };
+		}
+		return null;
+	}
+
+	add(page: string, stroke: InkStroke, index?: number): void {
+		let list = this.strokes.get(page);
+		if (!list) this.strokes.set(page, (list = []));
 		if (index === undefined || index >= list.length) list.push(stroke);
 		else list.splice(Math.max(0, index), 0, stroke);
 		this.revision++;
@@ -81,105 +141,206 @@ export class InkDocument {
 	removeByIds(ids: ReadonlySet<string>): RemovedStroke[] {
 		const removed: RemovedStroke[] = [];
 		if (ids.size === 0) return removed;
-		for (const [page, list] of this.pages) {
+		for (const [page, list] of this.strokes) {
+			let hit = false;
 			for (let i = 0; i < list.length; i++) {
-				if (ids.has(list[i].id)) removed.push({ page, index: i, stroke: list[i] });
+				if (ids.has(list[i].id)) {
+					removed.push({ page, index: i, stroke: list[i] });
+					hit = true;
+				}
 			}
-			if (removed.some((r) => r.page === page)) {
+			if (hit) {
 				const kept = list.filter((s) => !ids.has(s.id));
-				if (kept.length) this.pages.set(page, kept);
-				else this.pages.delete(page);
+				if (kept.length) this.strokes.set(page, kept);
+				else this.strokes.delete(page);
 			}
 		}
 		if (removed.length) this.revision++;
 		return removed;
 	}
 
-	/** Puts removed strokes back at (roughly) their original z-order position. */
-	restore(removed: readonly RemovedStroke[]): void {
-		const sorted = [...removed].sort((a, b) => a.page - b.page || a.index - b.index);
+	/** Puts strokes back at (roughly) their original z-order position. */
+	restore(items: readonly (RemovedStroke | PlacedStroke)[]): void {
+		const sorted = [...items].sort((a, b) => (a.index ?? Infinity) - (b.index ?? Infinity));
 		let changed = false;
 		for (const r of sorted) {
 			if (this.has(r.stroke.id)) continue;
-			let list = this.pages.get(r.page);
-			if (!list) this.pages.set(r.page, (list = []));
-			list.splice(Math.min(r.index, list.length), 0, r.stroke);
+			let list = this.strokes.get(r.page);
+			if (!list) this.strokes.set(r.page, (list = []));
+			list.splice(Math.min(r.index ?? list.length, list.length), 0, r.stroke);
 			changed = true;
 		}
 		if (changed) this.revision++;
 	}
 
-	/** Replaces all content (used when merging edits from disk). Does not bump revision. */
-	replaceAll(pages: InkPages): void {
-		this.pages.clear();
-		for (const [page, list] of pages) if (list.length) this.pages.set(page, [...list]);
+	hasPage(id: string): boolean {
+		return this.inserted.some((p) => p.id === id);
 	}
 
-	allIds(): Set<string> {
-		return idsOf(this.pages);
+	addPage(page: InsertedPage): boolean {
+		if (this.hasPage(page.id)) return false;
+		this.inserted = [...this.inserted, page];
+		this.revision++;
+		return true;
+	}
+
+	removePage(id: string): InsertedPage | null {
+		const page = this.inserted.find((p) => p.id === id) ?? null;
+		if (!page) return null;
+		this.inserted = this.inserted.filter((p) => p.id !== id);
+		this.revision++;
+		return page;
+	}
+
+	/** Replaces all content (used when merging edits from disk). Does not bump revision. */
+	replaceAll(data: InkData): void {
+		this.strokes.clear();
+		for (const [page, list] of data.strokes) if (list.length) this.strokes.set(page, [...list]);
+		this.inserted = [...data.inserted];
+	}
+
+	data(): InkData {
+		return { strokes: this.strokes, inserted: this.inserted };
+	}
+
+	ids(): SyncBase {
+		return idsOf(this.data());
 	}
 
 	isEmpty(): boolean {
-		for (const list of this.pages.values()) if (list.length) return false;
+		if (this.inserted.length) return false;
+		for (const list of this.strokes.values()) if (list.length) return false;
 		return true;
 	}
 }
 
-export function idsOf(pages: InkPages): Set<string> {
-	const ids = new Set<string>();
-	for (const list of pages.values()) for (const s of list) ids.add(s.id);
-	return ids;
+// ---------------------------------------------------------------------------
+// Applying changes (undo/redo)
+// ---------------------------------------------------------------------------
+
+export interface ChangeEffect {
+	/** Page keys whose ink must be redrawn. */
+	pages: Set<string>;
+	/** Pages were inserted or removed: the page list must be rebuilt. */
+	layout: boolean;
 }
 
 /**
- * Three-way merge of stroke sets.
- *  - `baseIds`: ids present the last time we synced with disk
- *  - `local`:   what this device has now
- *  - `remote`:  what is on disk now (possibly changed by another device)
- *
- * Strokes are immutable, so a stroke is either present or not:
- *  - removed locally  (in base, not in local)  → removed from the result
- *  - removed remotely (in base, not in remote) → stays removed
- *  - added locally    (not in base, in local)  → appended
- *  - added remotely   (in remote)              → kept
+ * Applies a change. Returns the change as actually applied (with up-to-date
+ * z-order indices for removed strokes) and what needs refreshing.
  */
-export function mergeInk(baseIds: ReadonlySet<string>, local: InkPages, remote: InkPages): InkPages {
+export function applyChange(doc: InkDocument, change: Change): { applied: Change; effect: ChangeEffect } {
+	const effect: ChangeEffect = { pages: new Set(), layout: false };
+	for (const p of change.addPages ?? []) if (doc.addPage(p)) effect.layout = true;
+	let removed: RemovedStroke[] = [];
+	if (change.removeStrokes?.length) {
+		removed = doc.removeByIds(new Set(change.removeStrokes.map((r) => r.stroke.id)));
+		for (const r of removed) effect.pages.add(r.page);
+	}
+	if (change.addStrokes?.length) {
+		doc.restore(change.addStrokes);
+		for (const a of change.addStrokes) effect.pages.add(a.page);
+	}
+	for (const p of change.removePages ?? []) if (doc.removePage(p.id)) effect.layout = true;
+	const applied: Change = { ...change };
+	if (change.removeStrokes?.length) applied.removeStrokes = removed.length ? removed : change.removeStrokes;
+	return { applied, effect };
+}
+
+export function invertChange(change: Change): Change {
+	return {
+		addPages: change.removePages,
+		removeStrokes: change.addStrokes?.map((a) => ({ page: a.page, index: a.index ?? 0, stroke: a.stroke })),
+		addStrokes: change.removeStrokes,
+		removePages: change.addPages,
+	};
+}
+
+export function isEmptyChange(c: Change): boolean {
+	return !c.addStrokes?.length && !c.removeStrokes?.length && !c.addPages?.length && !c.removePages?.length;
+}
+
+// ---------------------------------------------------------------------------
+// Merging edits from another device
+// ---------------------------------------------------------------------------
+
+export interface SyncBase {
+	strokes: Set<string>;
+	pages: Set<string>;
+}
+
+export function idsOf(data: InkData): SyncBase {
+	const strokes = new Set<string>();
+	for (const list of data.strokes.values()) for (const s of list) strokes.add(s.id);
+	return { strokes, pages: new Set(data.inserted.map((p) => p.id)) };
+}
+
+/**
+ * Three-way merge by id (strokes and inserted pages are immutable):
+ *  - removed on one side (in base, missing on that side) → removed
+ *  - added on either side (not in base)                   → kept
+ */
+export function mergeInk(base: SyncBase, local: InkData, remote: InkData): InkData {
 	const localIds = idsOf(local);
-	const result: InkPages = new Map();
+	const strokes: StrokeMap = new Map();
 	const present = new Set<string>();
 
-	for (const [page, list] of remote) {
-		const kept = list.filter((s) => !(baseIds.has(s.id) && !localIds.has(s.id)));
-		if (kept.length) result.set(page, kept);
+	for (const [page, list] of remote.strokes) {
+		const kept = list.filter((s) => !(base.strokes.has(s.id) && !localIds.strokes.has(s.id)));
+		if (kept.length) strokes.set(page, kept);
 		for (const s of kept) present.add(s.id);
 	}
-	for (const [page, list] of local) {
+	for (const [page, list] of local.strokes) {
 		for (const s of list) {
-			if (baseIds.has(s.id) || present.has(s.id)) continue;
-			let out = result.get(page);
-			if (!out) result.set(page, (out = []));
+			if (base.strokes.has(s.id) || present.has(s.id)) continue;
+			let out = strokes.get(page);
+			if (!out) strokes.set(page, (out = []));
 			out.push(s);
 			present.add(s.id);
 		}
 	}
-	return result;
+
+	const inserted = remote.inserted.filter((p) => !(base.pages.has(p.id) && !localIds.pages.has(p.id)));
+	const have = new Set(inserted.map((p) => p.id));
+	for (const p of local.inserted) if (!base.pages.has(p.id) && !have.has(p.id)) inserted.push(p);
+
+	return { strokes, inserted };
 }
 
 // ---------------------------------------------------------------------------
-// Serialization: plain JSON, one stroke per line so the file stays readable,
+// Serialization: plain JSON, one object per line so the file stays readable,
 // diff-able and friendly to sync tools.
 // ---------------------------------------------------------------------------
 
 function canonicalStroke(s: InkStroke): InkStroke {
-	return { id: s.id, tool: s.tool, color: s.color, width: s.width, t: s.t, pts: s.pts };
+	const out: InkStroke = { id: s.id, tool: s.tool, color: s.color, width: s.width, t: s.t, pts: s.pts };
+	if (s.shape) out.shape = s.shape;
+	return out;
 }
 
-export function serializeInk(pages: InkPages): string {
-	const keys = [...pages.keys()].filter((k) => (pages.get(k)?.length ?? 0) > 0).sort((a, b) => a - b);
-	let out = `{\n  "format": "${FORMAT_ID}",\n  "version": ${FORMAT_VERSION},\n  "pages": {`;
+function canonicalPage(p: InsertedPage): InsertedPage {
+	return { id: p.id, after: p.after, pos: p.pos, template: p.template, w: p.w, h: p.h, t: p.t };
+}
+
+function comparePageKeys(a: string, b: string): number {
+	const pa = isPdfPageKey(a);
+	const pb = isPdfPageKey(b);
+	if (pa && pb) return Number(a) - Number(b);
+	if (pa !== pb) return pa ? -1 : 1;
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function serializeInk(data: InkData): string {
+	const keys = [...data.strokes.keys()].filter((k) => (data.strokes.get(k)?.length ?? 0) > 0).sort(comparePageKeys);
+	const inserted = [...data.inserted].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+	let out = `{\n  "format": "${FORMAT_ID}",\n  "version": ${FORMAT_VERSION},\n  "inserted": [`;
+	inserted.forEach((p, i) => {
+		out += `${i ? ',' : ''}\n    ${JSON.stringify(canonicalPage(p))}`;
+	});
+	out += inserted.length ? '\n  ],\n  "pages": {' : '],\n  "pages": {';
 	keys.forEach((k, i) => {
-		out += `${i ? ',' : ''}\n    "${k + 1}": [`;
-		pages.get(k)!.forEach((s, j) => {
+		out += `${i ? ',' : ''}\n    ${JSON.stringify(k)}: [`;
+		data.strokes.get(k)!.forEach((s, j) => {
 			out += `${j ? ',' : ''}\n      ${JSON.stringify(canonicalStroke(s))}`;
 		});
 		out += '\n    ]';
@@ -192,8 +353,10 @@ function isFiniteNumber(v: unknown): v is number {
 	return typeof v === 'number' && Number.isFinite(v);
 }
 
-/** Parses a sidecar file. Throws on structurally invalid files. */
-export function parseInk(text: string): InkPages {
+const SHAPES: ShapeKind[] = ['line', 'rect', 'ellipse', 'triangle', 'polygon'];
+
+/** Parses a sidecar file (format v1 or v2). Throws on structurally invalid files. */
+export function parseInk(text: string): InkData {
 	const data = JSON.parse(text) as unknown;
 	if (!data || typeof data !== 'object') throw new Error('Ink file is not a JSON object');
 	const obj = data as Record<string, unknown>;
@@ -204,27 +367,45 @@ export function parseInk(text: string): InkPages {
 	const rawPages = obj.pages;
 	if (!rawPages || typeof rawPages !== 'object') throw new Error('Ink file has no pages');
 
-	const pages: InkPages = new Map();
+	const strokes: StrokeMap = new Map();
 	for (const [key, value] of Object.entries(rawPages as Record<string, unknown>)) {
-		const pageNo = Number(key);
-		if (!Number.isInteger(pageNo) || pageNo < 1 || !Array.isArray(value)) continue;
+		if (!(isPdfPageKey(key) || /^\+[\w-]+$/.test(key)) || !Array.isArray(value)) continue;
 		const list: InkStroke[] = [];
 		for (const raw of value) {
 			const s = raw as Partial<InkStroke>;
 			if (!s || typeof s.id !== 'string' || !Array.isArray(s.pts) || s.pts.length < 3) continue;
 			if (!s.pts.every(isFiniteNumber)) continue;
-			list.push({
+			const stroke: InkStroke = {
 				id: s.id,
 				tool: s.tool === 'highlighter' ? 'highlighter' : 'pen',
 				color: typeof s.color === 'string' ? s.color : '#000000',
 				width: isFiniteNumber(s.width) && s.width > 0 ? s.width : 1.5,
 				t: isFiniteNumber(s.t) ? s.t : 0,
 				pts: s.pts.length % 3 === 0 ? s.pts : s.pts.slice(0, s.pts.length - (s.pts.length % 3)),
+			};
+			if (s.shape && SHAPES.includes(s.shape)) stroke.shape = s.shape;
+			list.push(stroke);
+		}
+		if (list.length) strokes.set(key, list);
+	}
+
+	const inserted: InsertedPage[] = [];
+	if (Array.isArray(obj.inserted)) {
+		for (const raw of obj.inserted) {
+			const p = raw as Partial<InsertedPage>;
+			if (!p || typeof p.id !== 'string' || !/^[\w-]+$/.test(p.id)) continue;
+			inserted.push({
+				id: p.id,
+				after: typeof p.after === 'string' && (p.after === '0' || isPdfPageKey(p.after)) ? p.after : '0',
+				pos: isFiniteNumber(p.pos) ? p.pos : 0,
+				template: PAGE_TEMPLATES.includes(p.template as PageTemplate) ? (p.template as PageTemplate) : 'blank',
+				w: isFiniteNumber(p.w) && p.w > 0 ? p.w : 595,
+				h: isFiniteNumber(p.h) && p.h > 0 ? p.h : 842,
+				t: isFiniteNumber(p.t) ? p.t : 0,
 			});
 		}
-		if (list.length) pages.set(pageNo - 1, list);
 	}
-	return pages;
+	return { strokes, inserted };
 }
 
 /** Sidecar path for a PDF: "Folder/Lecture.pdf" → "Folder/Lecture.pdf.ink.json". */

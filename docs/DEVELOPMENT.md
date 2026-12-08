@@ -40,18 +40,27 @@ loads.
 ## Code map
 
 ```
-src/main.ts              plugin entry: opens .pdf files, file menu, commands, rename handling
-src/settings.ts          settings tab
-src/obsidian/view.ts     Obsidian FileView wrapper (load/unload, ⌘Z, page state, #page= links)
-src/obsidian/storage.ts  vault file access
-src/editor/editor.ts     the paper: pages, lazy pdf.js rendering, Pencil/mouse input, zoom, autosave
-src/editor/toolbar.ts    toolbar
-src/model.ts             strokes, sidecar file format, three-way merge
-src/store.ts             load → merge → save cycle (queued; never drops strokes)
-src/render.ts            stroke drawing (perfect-freehand)
-src/geometry.ts          eraser hit testing
-dev/harness/             browser harness (editor without Obsidian)
-scripts/                 build, deploy, test and screenshot scripts
+src/main.ts                plugin entry: opens .pdf files, file menu, commands, rename handling
+src/settings.ts            settings tab (incl. gesture switches)
+src/obsidian/view.ts       Obsidian FileView wrapper (load/unload, shortcuts, page state, export)
+src/obsidian/storage.ts    vault file access
+src/editor/editor.ts       the paper: pages, rendering, input routing, hold detection, gestures, autosave
+src/editor/toolbar.ts      toolbar
+src/editor/controls.ts     tool buttons, colour/size controls, popovers (shared by toolbar + palette)
+src/editor/sidebar.ts      page thumbnails + PDF outline
+src/editor/text.ts         PDF text layer (select/highlight) and links
+src/editor/tools/          one file per tool: ink (pen/highlighter + shapes + scribble-erase),
+                           eraser (whole/partial), lasso, laser
+src/model.ts               strokes, inserted pages, file format (v2), Change/undo, 3-way merge
+src/pages.ts               page order with inserted pages
+src/store.ts               load → merge → save cycle (queued; never drops strokes)
+src/render.ts              stroke drawing (perfect-freehand), shared with export
+src/shapes.ts              shape recognition, scribble detection
+src/geometry.ts            eraser/lasso hit testing, partial-erase splitting
+src/templates.ts           blank / lined / grid / dotted page backgrounds
+src/export.ts              annotated PDF export (pdf-lib)
+dev/harness/               browser harness (editor without Obsidian)
+scripts/                   build, deploy, test and screenshot scripts
 ```
 
 ## How input works on iPad
@@ -66,7 +75,16 @@ for details.
 
 `Lecture.pdf` → `Lecture.pdf.ink.json`, plain JSON with one stroke per line.
 Coordinates are in PDF points from the page's top-left corner, and `pts` is a
-flat list of `x, y, pressure` triples. Full description in
+flat list of `x, y, pressure` triples. Format v2 (PDF Ink 0.2) adds:
+
+- `"inserted"`: pages added in PDF Ink, each with `{ id, after, pos, template, w, h }`.
+  `after` is the PDF page it follows (`"0"` means before page 1).
+- page keys `"+<id>"` in `"pages"` for ink on those added pages;
+- an optional `"shape"` on a stroke (`line`, `rect`, `ellipse`, `triangle`,
+  `polygon`), drawn as a constant-width line.
+
+v0.2 reads v1 files and upgrades them on the next save. v0.1 opens v2 files
+read-only, so it never overwrites them. Full description in
 [research.md §5](research.md#5-design-of-v1).
 
 ## Releasing

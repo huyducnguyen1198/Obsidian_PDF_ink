@@ -1,5 +1,6 @@
-import { FileView, loadPdfJs, Notice, Platform, Scope, setIcon, TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
+import { FileView, loadPdfJs, Menu, Notice, Platform, Scope, setIcon, TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
 import { PdfInkEditor } from '../editor/editor';
+import { annotatedPathFor } from '../export';
 import { inkPathFor } from '../model';
 import type PdfInkPlugin from '../main';
 import { VaultTextStorage } from './storage';
@@ -30,6 +31,10 @@ export class PdfInkView extends FileView {
 			this.editor?.redo();
 			return false;
 		});
+		// Tool shortcuts: P pen, H highlighter, E eraser, L lasso, K laser, T text.
+		for (const key of ['p', 'h', 'e', 'l', 'k', 't']) {
+			this.scope.register([], key, () => (this.editor?.handleKey(key) ? false : undefined));
+		}
 	}
 
 	getViewType(): string {
@@ -57,6 +62,16 @@ export class PdfInkView extends FileView {
 		this.registerEvent(this.app.vault.on('create', onChange));
 	}
 
+	onPaneMenu(menu: Menu, source: string): void {
+		menu.addItem((item) =>
+			item
+				.setTitle('Export annotated PDF')
+				.setIcon('file-output')
+				.onClick(() => void this.exportAnnotated()),
+		);
+		super.onPaneMenu(menu, source);
+	}
+
 	async onLoadFile(file: TFile): Promise<void> {
 		const token = ++this.loadToken;
 		this.contentEl.empty();
@@ -73,9 +88,11 @@ export class PdfInkView extends FileView {
 				notify: (msg) => new Notice(msg),
 				prefs: this.plugin.settings.prefs,
 				savePrefs: () => this.plugin.saveSettingsSoon(),
-				twoFingerUndo: this.plugin.settings.twoFingerUndo,
+				settings: this.plugin.settings.gestures,
+				saveSettings: () => this.plugin.saveSettingsSoon(),
 				isIOS: Platform.isIosApp,
 				onPageChange: () => this.app.workspace.requestSaveLayout(),
+				openUrl: (url) => window.open(url, '_blank'),
 			});
 			this.editor = editor;
 			await editor.open(data, Math.max(0, (this.pendingPage ?? 1) - 1));
@@ -119,19 +136,39 @@ export class PdfInkView extends FileView {
 		await super.setState(state, result);
 	}
 
-	/** Supports links like [[Lecture.pdf#page=5]]. */
+	/** Supports links like [[Lecture.pdf#page=5]] (page numbers of the PDF itself). */
 	setEphemeralState(state: unknown): void {
 		super.setEphemeralState(state);
 		const subpath = (state as { subpath?: unknown } | null)?.subpath;
 		const m = typeof subpath === 'string' ? /page=(\d+)/.exec(subpath) : null;
 		if (!m) return;
 		const page = Number(m[1]);
-		if (this.editor) this.editor.goToPage(page - 1);
+		if (this.editor) this.editor.goToPdfPage(page - 1);
 		else this.pendingPage = page;
 	}
 
 	/** Called when the app is about to go away; best-effort save. */
 	flush(): Promise<void> {
 		return this.editor?.flush() ?? Promise.resolve();
+	}
+
+	/** Writes "<name> (annotated).pdf" next to the PDF, with the ink drawn in. */
+	async exportAnnotated(): Promise<void> {
+		const file = this.file;
+		const editor = this.editor;
+		if (!file || !editor) return;
+		const progress = new Notice('Exporting annotated PDF…', 0);
+		try {
+			await editor.flush();
+			const bytes = await editor.exportAnnotated(await this.app.vault.readBinary(file));
+			const path = annotatedPathFor(file.path, (p) => !!this.app.vault.getAbstractFileByPath(p));
+			await this.app.vault.createBinary(path, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+			progress.hide();
+			new Notice(`Saved ${path}`);
+		} catch (err) {
+			progress.hide();
+			console.error('[PDF Ink] export failed', err);
+			new Notice(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 }

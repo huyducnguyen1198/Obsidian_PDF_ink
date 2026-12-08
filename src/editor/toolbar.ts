@@ -1,148 +1,86 @@
-import type { InkTool } from '../model';
-import { PALETTES, ToolId, ToolPrefs, WIDTHS } from '../prefs';
+import type { ToolPrefs } from '../prefs';
+import { iconButton, IconFn, StyleActions, StyleControls, ToolButtons } from './controls';
 
-export interface ToolbarActions {
-	setTool(tool: ToolId): void;
-	setColor(color: string): void;
-	setSize(index: number): void;
+export interface ToolbarActions extends StyleActions {
 	undo(): void;
 	redo(): void;
 	zoomOut(): void;
 	zoomIn(): void;
 	fitWidth(): void;
+	toggleSidebar(): void;
+	openPageMenu(anchor: HTMLElement): void;
+	openGestureMenu(anchor: HTMLElement): void;
+	highlightSelection(): void;
+	copySelection(): void;
 }
-
-export type IconFn = (el: HTMLElement, name: string) => void;
-
-const TOOLS: { id: ToolId; icon: string; label: string }[] = [
-	{ id: 'pen', icon: 'pen-line', label: 'Pen' },
-	{ id: 'highlighter', icon: 'highlighter', label: 'Highlighter' },
-	{ id: 'eraser', icon: 'eraser', label: 'Eraser (erases whole strokes)' },
-];
 
 /** The tool bar above the pages. Pure DOM; state lives in the editor. */
 export class Toolbar {
 	readonly el: HTMLDivElement;
-	private toolButtons = new Map<ToolId, HTMLButtonElement>();
-	private styleGroup: HTMLDivElement;
+	private tools: ToolButtons;
+	private style: StyleControls;
+	private textGroup: HTMLDivElement;
+	private highlightBtn: HTMLButtonElement;
+	private copyBtn: HTMLButtonElement;
 	private undoBtn: HTMLButtonElement;
 	private redoBtn: HTMLButtonElement;
+	private sidebarBtn: HTMLButtonElement;
 	private statusEl: HTMLSpanElement;
-	private styleTool: ToolId | null = null;
-	private swatches: { el: HTMLElement; color: string }[] = [];
-	private customSwatch: HTMLElement | null = null;
-	private customInput: HTMLInputElement | null = null;
-	private sizeButtons: HTMLElement[] = [];
 
-	constructor(parent: HTMLElement, private readonly icon: IconFn, private readonly actions: ToolbarActions) {
+	constructor(parent: HTMLElement, icon: IconFn, actions: ToolbarActions) {
 		this.el = parent.createDiv({ cls: 'pdf-ink-toolbar' });
 
-		const tools = this.el.createDiv({ cls: 'pdf-ink-group' });
-		for (const t of TOOLS) {
-			const b = this.button(tools, t.icon, t.label, () => actions.setTool(t.id));
-			this.toolButtons.set(t.id, b);
-		}
+		const pages = this.el.createDiv({ cls: 'pdf-ink-group' });
+		this.sidebarBtn = iconButton(pages, icon, 'panel-left', 'Pages and outline', () => actions.toggleSidebar());
 
-		this.styleGroup = this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-style' });
+		this.tools = new ToolButtons(this.el.createDiv({ cls: 'pdf-ink-group' }), icon, actions);
+		this.style = new StyleControls(this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-style' }), actions);
+
+		this.textGroup = this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-text-actions' });
+		this.highlightBtn = this.textGroup.createEl('button', { cls: 'pdf-ink-chip', text: 'Highlight', attr: { type: 'button', 'aria-label': 'Highlight the selected text' } });
+		this.highlightBtn.addEventListener('click', (e) => {
+			e.preventDefault();
+			actions.highlightSelection();
+		});
+		this.copyBtn = this.textGroup.createEl('button', { cls: 'pdf-ink-chip', text: 'Copy', attr: { type: 'button', 'aria-label': 'Copy the selected text' } });
+		this.copyBtn.addEventListener('click', (e) => {
+			e.preventDefault();
+			actions.copySelection();
+		});
 
 		const edit = this.el.createDiv({ cls: 'pdf-ink-group' });
-		this.undoBtn = this.button(edit, 'undo-2', 'Undo', () => actions.undo());
-		this.redoBtn = this.button(edit, 'redo-2', 'Redo', () => actions.redo());
+		this.undoBtn = iconButton(edit, icon, 'undo-2', 'Undo', () => actions.undo());
+		this.redoBtn = iconButton(edit, icon, 'redo-2', 'Redo', () => actions.redo());
+
+		const add = this.el.createDiv({ cls: 'pdf-ink-group' });
+		const addBtn: HTMLButtonElement = iconButton(add, icon, 'file-plus-2', 'Add or delete pages', () => actions.openPageMenu(addBtn));
+
+		const gestures: HTMLButtonElement = iconButton(add, icon, 'hand', 'Gestures: turn finger and Pencil gestures on or off', () => actions.openGestureMenu(gestures));
 
 		const zoom = this.el.createDiv({ cls: 'pdf-ink-group' });
-		this.button(zoom, 'zoom-out', 'Zoom out', () => actions.zoomOut());
-		this.button(zoom, 'move-horizontal', 'Fit width', () => actions.fitWidth());
-		this.button(zoom, 'zoom-in', 'Zoom in', () => actions.zoomIn());
+		iconButton(zoom, icon, 'zoom-out', 'Zoom out', () => actions.zoomOut());
+		iconButton(zoom, icon, 'move-horizontal', 'Fit width', () => actions.fitWidth());
+		iconButton(zoom, icon, 'zoom-in', 'Zoom in', () => actions.zoomIn());
 
 		this.statusEl = this.el.createSpan({ cls: 'pdf-ink-status' });
 	}
 
-	private button(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {
-		const b = parent.createEl('button', { cls: 'pdf-ink-btn clickable-icon', attr: { 'aria-label': label, type: 'button' } });
-		this.icon(b, icon);
-		b.addEventListener('click', (e) => {
-			e.preventDefault();
-			onClick();
-		});
-		return b;
-	}
-
-	update(prefs: ToolPrefs, canUndo: boolean, canRedo: boolean): void {
-		for (const [id, b] of this.toolButtons) b.toggleClass('is-active', id === prefs.tool);
+	update(prefs: ToolPrefs, canUndo: boolean, canRedo: boolean, sidebarOpen: boolean): void {
+		this.tools.update(prefs.tool);
+		this.style.update(prefs);
+		this.textGroup.toggleClass('is-hidden', prefs.tool !== 'text');
 		this.undoBtn.disabled = !canUndo;
 		this.redoBtn.disabled = !canRedo;
-		if (prefs.tool !== this.styleTool) this.buildStyle(prefs);
-		this.updateStyle(prefs);
+		this.sidebarBtn.toggleClass('is-active', sidebarOpen);
+	}
+
+	setHasSelection(has: boolean): void {
+		this.highlightBtn.disabled = !has;
+		this.copyBtn.disabled = !has;
 	}
 
 	setStatus(text: string, title = ''): void {
 		this.statusEl.setText(text);
 		this.statusEl.setAttr('title', title);
-	}
-
-	/**
-	 * Colour + size controls for the current tool. Built once per tool and then
-	 * updated in place, so an open native colour picker is never torn down.
-	 */
-	private buildStyle(prefs: ToolPrefs): void {
-		const g = this.styleGroup;
-		g.empty();
-		this.swatches = [];
-		this.sizeButtons = [];
-		this.customSwatch = null;
-		this.customInput = null;
-		this.styleTool = prefs.tool;
-		if (prefs.tool === 'eraser') return;
-		const tool: InkTool = prefs.tool;
-
-		for (const color of PALETTES[tool]) {
-			const sw = g.createEl('button', { cls: 'pdf-ink-swatch', attr: { 'aria-label': color, type: 'button' } });
-			sw.style.setProperty('--swatch', color);
-			sw.addEventListener('click', () => this.actions.setColor(color));
-			this.swatches.push({ el: sw, color });
-		}
-
-		// Custom colour: a swatch with the native colour picker laid over it.
-		const wrap = g.createDiv({ cls: 'pdf-ink-swatch pdf-ink-swatch-custom', attr: { 'aria-label': 'Custom colour' } });
-		const input = wrap.createEl('input', { attr: { type: 'color' } });
-		input.addEventListener('input', () => this.actions.setColor(input.value));
-		input.addEventListener('click', () => {
-			// First tap selects the last custom colour; the picker opens as well.
-			if (!wrap.hasClass('is-active')) this.actions.setColor(input.value);
-		});
-		this.customSwatch = wrap;
-		this.customInput = input;
-
-		const sizes = g.createDiv({ cls: 'pdf-ink-sizes' });
-		WIDTHS[tool].forEach((_, i) => {
-			const b = sizes.createEl('button', {
-				cls: 'pdf-ink-size',
-				attr: { 'aria-label': ['Thin', 'Medium', 'Thick'][i] ?? `Size ${i + 1}`, type: 'button' },
-			});
-			const dot = b.createSpan({ cls: 'pdf-ink-size-dot' });
-			dot.style.width = dot.style.height = `${4 + i * 4}px`;
-			b.addEventListener('click', () => this.actions.setSize(i));
-			this.sizeButtons.push(b);
-		});
-	}
-
-	private updateStyle(prefs: ToolPrefs): void {
-		if (prefs.tool === 'eraser') return;
-		const tool: InkTool = prefs.tool;
-		const style = prefs[tool];
-		const current = style.color.toLowerCase();
-		let inPalette = false;
-		for (const { el, color } of this.swatches) {
-			const on = color.toLowerCase() === current;
-			el.toggleClass('is-active', on);
-			inPalette ||= on;
-		}
-		const custom = inPalette ? prefs.customColor[tool] : style.color;
-		if (this.customSwatch && this.customInput) {
-			this.customSwatch.style.setProperty('--swatch', custom);
-			this.customSwatch.toggleClass('is-active', !inPalette);
-			if (this.customInput.value.toLowerCase() !== custom.toLowerCase()) this.customInput.value = custom;
-		}
-		this.sizeButtons.forEach((b, i) => b.toggleClass('is-active', i === style.size));
 	}
 }

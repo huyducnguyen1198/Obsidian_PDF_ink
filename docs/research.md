@@ -254,12 +254,13 @@ from a newer format version is never written.
 
 ## 6. Roadmap
 
-- **v1 (done):** write, highlight, erase, undo/redo, zoom, autosave, Mac↔iPad merge.
-- **v1.1, after testing on the iPad:** tune pressure curve, latency, palm
-  handling and pinch; add a pen hover cursor; add a finger-drawing toggle.
-- **v2:** lasso (move, resize, recolour), pixel eraser, shapes, straight-line
-  highlighter, thumbnails and outline, PDF text selection and links, *Export
-  annotated PDF*.
-- **v3:** text boxes, images, blank and template pages, real PDF annotations,
-  ink in embeds.
+- **v0.1 (done):** write, highlight, erase, undo/redo, zoom, autosave, Mac↔iPad merge.
+- **v0.2 (done):** added pages (blank, lined, grid, dotted) stored in the sidecar,
+  thumbnails and outline, lasso (move, resize, recolour, duplicate, delete), partial
+  eraser, scribble to erase, hold to snap shapes, laser pointer, hover cursor, PDF
+  text selection with highlight and copy, links, annotated PDF export (pdf-lib), and
+  per-gesture switches on the toolbar. Pencil double-tap and squeeze are replaced by
+  stand-ins: hold-still palette, scribble to erase, and tapping a tool again to go back.
+- **Next:** text boxes, images and stickers, ruler, ink in embeds, tiled rendering for
+  sharp deep zoom.
 - **Research:** handwriting search through an opt-in OCR service.

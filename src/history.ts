@@ -1,15 +1,14 @@
-import type { InkDocument, InkStroke, RemovedStroke } from './model';
-
-export type HistoryEntry =
-	| { kind: 'add'; page: number; stroke: InkStroke }
-	| { kind: 'erase'; removed: RemovedStroke[] };
+import { applyChange, Change, ChangeEffect, InkDocument, invertChange, isEmptyChange } from './model';
 
 const LIMIT = 500;
 
-/** Undo/redo stack. Entries refer to strokes by id, so they survive merges from disk. */
+/**
+ * Undo/redo stack of Changes. A Change refers to strokes and pages by id, so
+ * entries stay valid after edits from another device are merged in.
+ */
 export class History {
-	private undoStack: HistoryEntry[] = [];
-	private redoStack: HistoryEntry[] = [];
+	private undoStack: Change[] = [];
+	private redoStack: Change[] = [];
 
 	get canUndo(): boolean {
 		return this.undoStack.length > 0;
@@ -19,10 +18,19 @@ export class History {
 		return this.redoStack.length > 0;
 	}
 
-	push(entry: HistoryEntry): void {
-		this.undoStack.push(entry);
+	/** Records a change that has already been applied to the document. */
+	push(change: Change): void {
+		if (isEmptyChange(change)) return;
+		this.undoStack.push(change);
 		if (this.undoStack.length > LIMIT) this.undoStack.shift();
 		this.redoStack.length = 0;
+	}
+
+	/** Applies a change to the document and records it. */
+	commit(doc: InkDocument, change: Change): ChangeEffect {
+		const { applied, effect } = applyChange(doc, change);
+		this.push(applied);
+		return effect;
 	}
 
 	clear(): void {
@@ -30,33 +38,23 @@ export class History {
 		this.redoStack.length = 0;
 	}
 
-	/** Returns the pages that changed, or null if there was nothing to undo. */
-	undo(doc: InkDocument): Set<number> | null {
-		const entry = this.undoStack.pop();
-		if (!entry) return null;
-		this.redoStack.push(entry);
-		return apply(doc, entry, 'undo');
+	undo(doc: InkDocument): ChangeEffect | null {
+		const change = this.undoStack.pop();
+		if (!change) return null;
+		const { applied, effect } = applyChange(doc, invertChange(change));
+		// Remember where the undone strokes sat, so redo puts them back in place.
+		if (applied.removeStrokes?.length) {
+			change.addStrokes = applied.removeStrokes.map((r) => ({ page: r.page, stroke: r.stroke, index: r.index }));
+		}
+		this.redoStack.push(change);
+		return effect;
 	}
 
-	redo(doc: InkDocument): Set<number> | null {
-		const entry = this.redoStack.pop();
-		if (!entry) return null;
-		this.undoStack.push(entry);
-		return apply(doc, entry, 'redo');
+	redo(doc: InkDocument): ChangeEffect | null {
+		const change = this.redoStack.pop();
+		if (!change) return null;
+		const { applied, effect } = applyChange(doc, change);
+		this.undoStack.push(applied);
+		return effect;
 	}
-}
-
-function apply(doc: InkDocument, entry: HistoryEntry, direction: 'undo' | 'redo'): Set<number> {
-	if (entry.kind === 'add') {
-		if (direction === 'undo') doc.removeByIds(new Set([entry.stroke.id]));
-		else if (!doc.has(entry.stroke.id)) doc.add(entry.page, entry.stroke);
-		return new Set([entry.page]);
-	}
-	if (direction === 'undo') {
-		doc.restore(entry.removed);
-	} else {
-		const removed = doc.removeByIds(new Set(entry.removed.map((r) => r.stroke.id)));
-		if (removed.length) entry.removed = removed;
-	}
-	return new Set(entry.removed.map((r) => r.page));
 }

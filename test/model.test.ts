@@ -1,28 +1,36 @@
 import { describe, expect, it } from 'vitest';
-import { eraserHitsStroke, segmentSegmentDistance } from '../src/geometry';
+import { eraserHitsStroke, pointInPolygon, segmentSegmentDistance, splitStroke, strokeInLasso, transformStroke } from '../src/geometry';
 import { History } from '../src/history';
 import {
+	applyChange,
 	IncompatibleInkVersionError,
+	InkData,
 	InkDocument,
-	InkPages,
 	InkStroke,
+	InsertedPage,
 	inkPathFor,
 	mergeInk,
 	parseInk,
 	serializeInk,
+	SyncBase,
 } from '../src/model';
+import { insertionPoint, pageOrder } from '../src/pages';
+import { isScribble, recognizeShape } from '../src/shapes';
 import { InkStore, TextStorage } from '../src/store';
 
 let n = 0;
 function stroke(id?: string, pts: number[] = [0, 0, 0.5, 10, 0, 0.5]): InkStroke {
 	return { id: id ?? `s${++n}`, tool: 'pen', color: '#000000', width: 2, t: 1, pts };
 }
-
-function pagesOf(entries: [number, InkStroke[]][]): InkPages {
-	return new Map(entries);
+function page(id: string, after: string, pos: number): InsertedPage {
+	return { id, after, pos, template: 'lined', w: 595, h: 842, t: 1 };
 }
-
-const ids = (pages: InkPages) => [...pages.entries()].map(([p, l]) => `${p}:${l.map((s) => s.id).join(',')}`);
+function data(entries: [string, InkStroke[]][], inserted: InsertedPage[] = []): InkData {
+	return { strokes: new Map(entries), inserted };
+}
+const base = (strokes: string[] = [], pages: string[] = []): SyncBase => ({ strokes: new Set(strokes), pages: new Set(pages) });
+const ids = (d: InkData) => [...d.strokes.entries()].map(([p, l]) => `${p}:${l.map((s) => s.id).join(',')}`);
+const pageIds = (d: InkData) => d.inserted.map((p) => p.id).sort();
 
 class MemoryStorage implements TextStorage {
 	files = new Map<string, string>();
@@ -36,26 +44,40 @@ class MemoryStorage implements TextStorage {
 	}
 }
 
+// Turns [x, y] pairs into flat [x, y, p] points.
+const pts = (xy: number[][]) => xy.flatMap(([x, y]) => [x, y, 0.5]);
+
 describe('serialization', () => {
-	it('round-trips and is one stroke per line', () => {
-		const pages = pagesOf([
-			[0, [stroke('a'), { ...stroke('b'), tool: 'highlighter', color: '#ffe66d', width: 13 }]],
-			[4, [stroke('c')]],
-		]);
-		const text = serializeInk(pages);
+	it('round-trips strokes, shapes and inserted pages, one object per line', () => {
+		const d = data(
+			[
+				['1', [stroke('a'), { ...stroke('b'), tool: 'highlighter', color: '#ffe66d', width: 13 }]],
+				['5', [{ ...stroke('c'), shape: 'rect' }]],
+				['+p1', [stroke('d')]],
+			],
+			[page('p1', '2', 0)],
+		);
+		const text = serializeInk(d);
 		expect(text).toContain('"format": "obsidian-pdf-ink"');
-		expect(text).toContain('"1": [');
-		expect(text).toContain('"5": [');
-		expect(text.split('\n').filter((l) => l.includes('"id"'))).toHaveLength(3);
+		expect(text).toContain('"version": 2');
+		expect(text.split('\n').filter((l) => l.includes('"id"'))).toHaveLength(5);
 		const back = parseInk(text);
-		expect(ids(back)).toEqual(['0:a,b', '4:c']);
-		expect(back.get(0)![1].tool).toBe('highlighter');
+		expect(ids(back)).toEqual(['1:a,b', '5:c', '+p1:d']);
+		expect(back.strokes.get('5')![0].shape).toBe('rect');
+		expect(back.inserted).toEqual([page('p1', '2', 0)]);
 		expect(serializeInk(back)).toBe(text); // canonical
 	});
 
+	it('still reads version 1 files', () => {
+		const v1 = `{"format":"obsidian-pdf-ink","version":1,"pages":{"1":[{"id":"x","tool":"pen","color":"#000","width":2,"t":1,"pts":[1,2,0.5]}]}}`;
+		const back = parseInk(v1);
+		expect(ids(back)).toEqual(['1:x']);
+		expect(back.inserted).toEqual([]);
+	});
+
 	it('serializes an empty document', () => {
-		const text = serializeInk(new Map());
-		expect(parseInk(text).size).toBe(0);
+		const text = serializeInk(data([]));
+		expect(parseInk(text).strokes.size).toBe(0);
 	});
 
 	it('rejects files from a newer format version', () => {
@@ -68,13 +90,16 @@ describe('serialization', () => {
 		expect(() => parseInk('not json')).toThrow();
 	});
 
-	it('skips broken strokes but keeps good ones', () => {
+	it('skips broken strokes and pages but keeps good ones', () => {
 		const text = JSON.stringify({
 			format: 'obsidian-pdf-ink',
-			version: 1,
+			version: 2,
+			inserted: [{ id: 'ok', after: '1', pos: 0 }, { id: 'bad id!' }, null],
 			pages: { '1': [{ id: 'ok', pts: [1, 2, 0.5] }, { id: 'bad', pts: ['x'] }, null], x: [] },
 		});
-		expect(ids(parseInk(text))).toEqual(['0:ok']);
+		const back = parseInk(text);
+		expect(ids(back)).toEqual(['1:ok']);
+		expect(pageIds(back)).toEqual(['ok']);
 	});
 
 	it('names the sidecar after the PDF', () => {
@@ -83,70 +108,111 @@ describe('serialization', () => {
 });
 
 describe('mergeInk', () => {
-	const a = stroke('a');
-	const b = stroke('b');
-	const c = stroke('c');
-	const d = stroke('d');
+	const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((id) => stroke(id));
 
 	it('keeps strokes added on both sides', () => {
-		const base = new Set(['a']);
-		const local = pagesOf([[0, [a, c]]]);
-		const remote = pagesOf([[0, [a, b]]]);
-		expect(ids(mergeInk(base, local, remote))).toEqual(['0:a,b,c']);
+		expect(ids(mergeInk(base(['a']), data([['1', [a, c]]]), data([['1', [a, b]]])))).toEqual(['1:a,b,c']);
 	});
 
 	it('applies deletions from both sides', () => {
-		const base = new Set(['a', 'b', 'c']);
-		const local = pagesOf([[0, [a, c]]]); // deleted b
-		const remote = pagesOf([[0, [a, b]]]); // deleted c
-		expect(ids(mergeInk(base, local, remote))).toEqual(['0:a']);
+		expect(ids(mergeInk(base(['a', 'b', 'c']), data([['1', [a, c]]]), data([['1', [a, b]]])))).toEqual(['1:a']);
 	});
 
 	it('handles strokes on different pages', () => {
-		const base = new Set<string>();
-		const local = pagesOf([[2, [c]]]);
-		const remote = pagesOf([[0, [a]], [1, [b]]]);
-		expect(ids(mergeInk(base, local, remote))).toEqual(['0:a', '1:b', '2:c']);
+		expect(ids(mergeInk(base(), data([['3', [c]]]), data([['1', [a]], ['2', [b]]])))).toEqual(['1:a', '2:b', '3:c']);
 	});
 
 	it('does not duplicate a stroke present on both sides', () => {
-		const base = new Set<string>();
-		expect(ids(mergeInk(base, pagesOf([[0, [d]]]), pagesOf([[0, [d]]])))).toEqual(['0:d']);
+		expect(ids(mergeInk(base(), data([['1', [d]]]), data([['1', [d]]])))).toEqual(['1:d']);
+	});
+
+	it('merges inserted pages the same way', () => {
+		const local = data([], [page('keep', '1', 0), page('mine', '1', 1)]);
+		const remote = data([], [page('keep', '1', 0), page('theirs', '2', 0)]);
+		expect(pageIds(mergeInk(base([], ['keep', 'gone']), local, remote))).toEqual(['keep', 'mine', 'theirs']);
+		// deleted locally
+		expect(pageIds(mergeInk(base([], ['keep']), data([]), data([], [page('keep', '1', 0)])))).toEqual([]);
 	});
 });
 
-describe('InkDocument + History', () => {
-	it('undoes and redoes adds and erases', () => {
+describe('page order', () => {
+	const keys = (pdf: number, inserted: InsertedPage[]) => pageOrder(pdf, inserted).map((e) => e.key);
+
+	it('places inserted pages after their anchor, by position', () => {
+		const inserted = [page('b', '1', 2), page('a', '1', 1), page('z', '0', 0), page('end', '9', 0)];
+		expect(keys(3, inserted)).toEqual(['+z', '1', '+a', '+b', '2', '3', '+end']);
+	});
+
+	it('finds insertion points that land right after / before a page', () => {
+		let inserted: InsertedPage[] = [];
+		const insert = (id: string, target: string, where: 'after' | 'before') => {
+			const at = insertionPoint(pageOrder(3, inserted), target, where);
+			inserted = [...inserted, page(id, at.after, at.pos)];
+		};
+		insert('x', '1', 'after'); // 1 x 2 3
+		insert('y', '1', 'after'); // 1 y x 2 3
+		insert('z', '+y', 'after'); // 1 y z x 2 3
+		insert('w', '2', 'before'); // 1 y z x w 2 3
+		insert('v', '1', 'before'); // v 1 …
+		insert('u', '+v', 'before'); // u v 1 …
+		insert('t', '3', 'after'); // … 3 t
+		expect(keys(3, inserted)).toEqual(['+u', '+v', '1', '+y', '+z', '+x', '+w', '2', '3', '+t']);
+	});
+});
+
+describe('history (Change-based)', () => {
+	it('undoes and redoes adds, erases and page changes', () => {
 		const doc = new InkDocument();
 		const h = new History();
-		const s1 = stroke('1');
-		const s2 = stroke('2');
-		doc.add(0, s1);
-		h.push({ kind: 'add', page: 0, stroke: s1 });
-		doc.add(0, s2);
-		h.push({ kind: 'add', page: 0, stroke: s2 });
-
-		const removed = doc.removeByIds(new Set(['1']));
-		h.push({ kind: 'erase', removed });
-		expect(doc.strokes(0).map((s) => s.id)).toEqual(['2']);
+		h.commit(doc, { addStrokes: [{ page: '1', stroke: stroke('1') }] });
+		h.commit(doc, { addStrokes: [{ page: '1', stroke: stroke('2') }] });
+		h.commit(doc, { removeStrokes: [{ page: '1', index: 0, stroke: doc.strokesOn('1')[0] }] });
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['2']);
 
 		h.undo(doc); // un-erase: back in its original position
-		expect(doc.strokes(0).map((s) => s.id)).toEqual(['1', '2']);
-		h.undo(doc); // remove s2
-		expect(doc.strokes(0).map((s) => s.id)).toEqual(['1']);
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['1', '2']);
+		h.undo(doc);
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['1']);
 		h.redo(doc);
 		h.redo(doc);
-		expect(doc.strokes(0).map((s) => s.id)).toEqual(['2']);
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['2']);
 		expect(h.canRedo).toBe(false);
+
+		// Delete an inserted page together with its ink, then undo.
+		h.commit(doc, { addPages: [page('p', '1', 0)] });
+		h.commit(doc, { addStrokes: [{ page: '+p', stroke: stroke('on-p') }] });
+		const effect = h.commit(doc, {
+			removePages: [page('p', '1', 0)],
+			removeStrokes: doc.strokesOn('+p').map((s, index) => ({ page: '+p', index, stroke: s })),
+		});
+		expect(effect.layout).toBe(true);
+		expect(doc.inserted).toEqual([]);
+		expect(doc.strokesOn('+p')).toHaveLength(0);
+		const back = h.undo(doc)!;
+		expect(back.layout).toBe(true);
+		expect(doc.inserted.map((p) => p.id)).toEqual(['p']);
+		expect(doc.strokesOn('+p').map((s) => s.id)).toEqual(['on-p']);
+	});
+
+	it('replaces strokes (move/recolour) in place and back', () => {
+		const doc = new InkDocument();
+		const h = new History();
+		h.commit(doc, { addStrokes: [{ page: '1', stroke: stroke('a') }, { page: '1', stroke: stroke('b') }, { page: '1', stroke: stroke('c') }] });
+		const old = doc.find('b')!;
+		h.commit(doc, { removeStrokes: [old], addStrokes: [{ page: '1', stroke: stroke('b2'), index: old.index }] });
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['a', 'b2', 'c']);
+		h.undo(doc);
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['a', 'b', 'c']);
+		h.redo(doc);
+		expect(doc.strokesOn('1').map((s) => s.id)).toEqual(['a', 'b2', 'c']);
 	});
 
 	it('bumps revision only on real changes', () => {
 		const doc = new InkDocument();
-		doc.add(0, stroke('x'));
+		applyChange(doc, { addStrokes: [{ page: '1', stroke: stroke('x') }] });
 		const r = doc.revision;
 		doc.removeByIds(new Set(['nope']));
-		expect(doc.revision).toBe(r);
-		doc.replaceAll(new Map());
+		doc.replaceAll(data([]));
 		expect(doc.revision).toBe(r);
 	});
 });
@@ -154,13 +220,13 @@ describe('InkDocument + History', () => {
 describe('InkStore', () => {
 	const PATH = 'a.pdf.ink.json';
 	const noop = { onRemoteChange() {}, onError(e: unknown) { throw e; } };
+	const add = (doc: InkDocument, id: string, page = '1') => doc.add(page, stroke(id));
 
 	it('does not create a file when nothing was drawn', async () => {
 		const storage = new MemoryStorage();
 		const store = new InkStore(storage, () => PATH, new InkDocument(), noop);
 		await store.load();
 		await store.sync();
-		expect(storage.files.has(PATH)).toBe(false);
 		expect(storage.writes).toBe(0);
 	});
 
@@ -169,44 +235,48 @@ describe('InkStore', () => {
 		const doc = new InkDocument();
 		const store = new InkStore(storage, () => PATH, doc, noop);
 		await store.load();
-		doc.add(0, stroke('k'));
+		add(doc, 'k');
 		expect(store.dirty).toBe(true);
 		await store.sync();
 		expect(store.dirty).toBe(false);
-		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['0:k']);
+		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['1:k']);
 		await store.sync();
 		expect(storage.writes).toBe(1);
 	});
 
 	it('merges a change made on another device before writing', async () => {
 		const storage = new MemoryStorage();
-		storage.files.set(PATH, serializeInk(pagesOf([[0, [stroke('base')]]])));
+		storage.files.set(PATH, serializeInk(data([['1', [stroke('base')]]])));
 		const doc = new InkDocument();
 		let remoteChanges = 0;
 		const store = new InkStore(storage, () => PATH, doc, { ...noop, onRemoteChange: () => remoteChanges++ });
 		await store.load();
-		expect(ids(doc.pages)).toEqual(['0:base']);
+		expect(ids(doc.data())).toEqual(['1:base']);
 
-		// Other device adds "ipad"; this device adds "mac" and erases "base".
-		storage.files.set(PATH, serializeInk(pagesOf([[0, [stroke('base'), stroke('ipad')]]])));
-		doc.add(1, stroke('mac'));
+		storage.files.set(PATH, serializeInk(data([['1', [stroke('base'), stroke('ipad')]]], [page('ipad-page', '1', 0)])));
+		add(doc, 'mac', '2');
 		doc.removeByIds(new Set(['base']));
 		await store.sync();
 
-		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['0:ipad', '1:mac']);
-		expect(ids(doc.pages)).toEqual(['0:ipad', '1:mac']);
+		const saved = parseInk(storage.files.get(PATH)!);
+		expect(ids(saved)).toEqual(['1:ipad', '2:mac']);
+		expect(pageIds(saved)).toEqual(['ipad-page']);
+		expect(ids(doc.data())).toEqual(['1:ipad', '2:mac']);
 		expect(remoteChanges).toBeGreaterThan(0);
 	});
 
-	it('picks up remote changes without writing when there are no local edits', async () => {
+	it('upgrades a v1 file to v2 only when there is something new to save', async () => {
 		const storage = new MemoryStorage();
+		const v1 = `{"format":"obsidian-pdf-ink","version":1,"pages":{"1":[{"id":"x","tool":"pen","color":"#000","width":2,"t":1,"pts":[1,2,0.5]}]}}`;
+		storage.files.set(PATH, v1);
 		const doc = new InkDocument();
 		const store = new InkStore(storage, () => PATH, doc, noop);
 		await store.load();
-		storage.files.set(PATH, serializeInk(pagesOf([[0, [stroke('remote')]]])));
 		await store.sync();
-		expect(ids(doc.pages)).toEqual(['0:remote']);
-		expect(storage.writes).toBe(0);
+		expect(storage.files.get(PATH)).toBe(v1);
+		add(doc, 'y');
+		await store.sync();
+		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['1:x,y']);
 	});
 
 	it('keeps an unreadable file as a backup instead of overwriting it', async () => {
@@ -215,24 +285,24 @@ describe('InkStore', () => {
 		const doc = new InkDocument();
 		const store = new InkStore(storage, () => PATH, doc, noop);
 		await store.load();
-		expect(storage.writes).toBe(0); // opening alone never touches it
-		doc.add(0, stroke('new'));
+		expect(storage.writes).toBe(0);
+		add(doc, 'new');
 		await store.sync();
 		const backups = [...storage.files.keys()].filter((k) => k.includes('.corrupt-'));
 		expect(backups).toHaveLength(1);
 		expect(storage.files.get(backups[0])).toBe('{ broken');
-		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['0:new']);
+		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['1:new']);
 	});
 
 	it('never writes over a file from a newer version', async () => {
 		const storage = new MemoryStorage();
-		const newer = JSON.stringify({ format: 'obsidian-pdf-ink', version: 2, pages: {} });
+		const newer = JSON.stringify({ format: 'obsidian-pdf-ink', version: 99, pages: {} });
 		storage.files.set(PATH, newer);
 		const doc = new InkDocument();
 		const errors: unknown[] = [];
 		const store = new InkStore(storage, () => PATH, doc, { onRemoteChange() {}, onError: (e) => errors.push(e) });
 		await store.load();
-		doc.add(0, stroke('x'));
+		add(doc, 'x');
 		await store.sync();
 		expect(store.isReadOnly).toBe(true);
 		expect(storage.files.get(PATH)).toBe(newer);
@@ -244,12 +314,12 @@ describe('InkStore', () => {
 		const doc = new InkDocument();
 		const store = new InkStore(storage, () => PATH, doc, noop);
 		await store.load();
-		doc.add(0, stroke('one'));
+		add(doc, 'one');
 		await store.sync();
 		storage.files.delete(PATH);
-		doc.add(0, stroke('two'));
+		add(doc, 'two');
 		await store.sync();
-		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['0:one,two']);
+		expect(ids(parseInk(storage.files.get(PATH)!))).toEqual(['1:one,two']);
 	});
 
 	it('serializes overlapping sync calls', async () => {
@@ -257,7 +327,7 @@ describe('InkStore', () => {
 		const doc = new InkDocument();
 		const store = new InkStore(storage, () => PATH, doc, noop);
 		await store.load();
-		doc.add(0, stroke('p'));
+		add(doc, 'p');
 		await Promise.all([store.sync(), store.sync(), store.sync()]);
 		expect(storage.writes).toBe(1);
 	});
@@ -265,20 +335,148 @@ describe('InkStore', () => {
 
 describe('eraser geometry', () => {
 	it('measures segment distances', () => {
-		expect(segmentSegmentDistance(0, 0, 10, 0, 5, -5, 5, 5)).toBe(0); // crossing
+		expect(segmentSegmentDistance(0, 0, 10, 0, 5, -5, 5, 5)).toBe(0);
 		expect(segmentSegmentDistance(0, 0, 10, 0, 0, 3, 10, 3)).toBeCloseTo(3);
 	});
 
 	it('hits a stroke the eraser passes over, misses one far away', () => {
 		const s = stroke('h', [0, 0, 0.5, 100, 0, 0.5]);
-		expect(eraserHitsStroke(s, 50, -20, 50, 20, 2)).toBe(true); // swipe across
+		expect(eraserHitsStroke(s, 50, -20, 50, 20, 2)).toBe(true);
 		expect(eraserHitsStroke(s, 50, 3.5, 50, 3.5, 3)).toBe(true); // within radius (3) + half width (1)
 		expect(eraserHitsStroke(s, 50, 10, 50, 10, 3)).toBe(false);
 		expect(eraserHitsStroke(s, 300, 300, 310, 310, 5)).toBe(false);
 	});
 
 	it('hits a single-point dot', () => {
-		const dot = stroke('dot', [20, 20, 0.5]);
-		expect(eraserHitsStroke(dot, 21, 21, 21, 21, 2)).toBe(true);
+		expect(eraserHitsStroke(stroke('dot', [20, 20, 0.5]), 21, 21, 21, 21, 2)).toBe(true);
+	});
+
+	it('partial eraser cuts a long straight segment in the middle', () => {
+		const s = stroke('long', [0, 0, 0.5, 100, 0, 0.5]);
+		const pieces = splitStroke(s, 50, -10, 50, 10, 3)!;
+		expect(pieces).toHaveLength(2);
+		const ends = pieces.map((p) => [p[0], p[p.length - 3]]);
+		expect(ends[0][0]).toBe(0);
+		expect(ends[0][1]).toBeLessThan(47);
+		expect(ends[1][0]).toBeGreaterThan(53);
+		expect(ends[1][1]).toBe(100);
+		expect(splitStroke(s, 50, 30, 60, 30, 3)).toBeNull();
+	});
+
+	it('partial eraser over the end trims instead of splitting', () => {
+		const pieces = splitStroke(stroke('t', [0, 0, 0.5, 100, 0, 0.5]), 100, -5, 100, 5, 4)!;
+		expect(pieces).toHaveLength(1);
+		expect(pieces[0][pieces[0].length - 3]).toBeLessThan(96);
+	});
+});
+
+describe('lasso geometry', () => {
+	const square = [0, 0, 100, 0, 100, 100, 0, 100];
+
+	it('tests points against a polygon', () => {
+		expect(pointInPolygon(50, 50, square)).toBe(true);
+		expect(pointInPolygon(150, 50, square)).toBe(false);
+	});
+
+	it('selects strokes mostly inside the lasso', () => {
+		expect(strokeInLasso(stroke('in', [10, 10, 0.5, 90, 90, 0.5]), square)).toBe(true);
+		expect(strokeInLasso(stroke('half', [50, 50, 0.5, 150, 50, 0.5]), square)).toBe(true);
+		expect(strokeInLasso(stroke('out', [50, 50, 0.5, 150, 50, 0.5, 160, 50, 0.5, 170, 50, 0.5]), square)).toBe(false);
+	});
+
+	it('moves and scales strokes, giving them a new id', () => {
+		const moved = transformStroke(stroke('m', [10, 10, 0.5, 20, 10, 0.5]), 5, 0, 2, 10, 10, 'm2');
+		expect(moved.id).toBe('m2');
+		expect(moved.pts).toEqual([15, 10, 0.5, 35, 10, 0.5]);
+		expect(moved.width).toBe(4);
+	});
+});
+
+describe('shape recognition', () => {
+	const wobble = (xy: number[][]) => xy.map(([x, y], i) => [x + Math.sin(i * 1.7) * 0.8, y + Math.cos(i * 1.3) * 0.8]);
+	const along = (corners: number[][], perSide = 15) => {
+		const out: number[][] = [];
+		for (let i = 0; i < corners.length - 1; i++) {
+			const [x0, y0] = corners[i];
+			const [x1, y1] = corners[i + 1];
+			for (let k = 0; k < perSide; k++) out.push([x0 + ((x1 - x0) * k) / perSide, y0 + ((y1 - y0) * k) / perSide]);
+		}
+		out.push(corners[corners.length - 1]);
+		return out;
+	};
+
+	it('straightens a shaky line', () => {
+		const shape = recognizeShape(pts(wobble(along([[0, 0], [200, 30]], 40))));
+		expect(shape?.kind).toBe('line');
+		expect(shape!.pts).toHaveLength(6);
+	});
+
+	it('recognises a rectangle and snaps it to the axes', () => {
+		const shape = recognizeShape(pts(wobble(along([[10, 10], [210, 12], [208, 110], [11, 108], [10, 12]]))));
+		expect(shape?.kind).toBe('rect');
+		expect(shape!.pts.slice(0, 2)).toEqual([expect.closeTo(9.2, 0), expect.closeTo(9.2, 0)]);
+	});
+
+	it('recognises a triangle', () => {
+		expect(recognizeShape(pts(wobble(along([[100, 10], [190, 160], [10, 160], [100, 12]]))))?.kind).toBe('triangle');
+	});
+
+	it('recognises an ellipse', () => {
+		const ring = Array.from({ length: 70 }, (_, i) => {
+			const a = (i / 66) * Math.PI * 2;
+			return [100 + 80 * Math.cos(a), 60 + 40 * Math.sin(a)];
+		});
+		expect(recognizeShape(pts(wobble(ring)))?.kind).toBe('ellipse');
+	});
+
+	it('leaves handwriting alone', () => {
+		const scribble = Array.from({ length: 80 }, (_, i) => [i * 2, 20 + 10 * Math.sin(i * 0.9) + (i % 7) * 2]);
+		expect(recognizeShape(pts(scribble))).toBeNull();
+	});
+});
+
+describe('scribble to erase', () => {
+	const zigzag = (passes: number, w = 120, h = 20) => {
+		const out: number[][] = [];
+		for (let i = 0; i <= passes; i++) {
+			const x = i % 2 === 0 ? 10 : 10 + w;
+			out.push([x, 50 + (h * i) / passes]);
+		}
+		// densify
+		const dense: number[][] = [];
+		for (let i = 0; i < out.length - 1; i++) {
+			for (let k = 0; k < 20; k++) dense.push([out[i][0] + ((out[i + 1][0] - out[i][0]) * k) / 20, out[i][1] + ((out[i + 1][1] - out[i][1]) * k) / 20]);
+		}
+		dense.push(out[out.length - 1]);
+		return pts(dense);
+	};
+
+	it('recognises a back-and-forth scribble', () => {
+		expect(isScribble(zigzag(7))).toBe(true);
+		expect(isScribble(zigzag(9, 60, 40))).toBe(true);
+	});
+
+	it('ignores a short zigzag (e.g. a "W" or "M")', () => {
+		expect(isScribble(zigzag(3))).toBe(false);
+	});
+
+	it('ignores cursive handwriting', () => {
+		const cursive = Array.from({ length: 200 }, (_, i) => {
+			const t = (i / 200) * Math.PI * 2 * 8;
+			return [10 + 1.9 * t + 2.6 * Math.sin(t), 60 - 6 * (1 - Math.cos(t))];
+		});
+		expect(isScribble(pts(cursive))).toBe(false);
+	});
+
+	it('ignores circling a word several times', () => {
+		const loops = Array.from({ length: 240 }, (_, i) => {
+			const a = (i / 240) * Math.PI * 2 * 3;
+			return [100 + 60 * Math.cos(a), 50 + 15 * Math.sin(a)];
+		});
+		expect(isScribble(pts(loops))).toBe(false);
+	});
+
+	it('ignores straight lines and underlines', () => {
+		expect(isScribble(pts([[0, 0], [50, 0], [100, 1], [150, 0], [200, 1], [250, 0], [300, 0], [350, 1], [400, 0], [450, 0]]))).toBe(false);
 	});
 });

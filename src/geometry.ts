@@ -87,3 +87,108 @@ export function eraserHitsStroke(stroke: InkStroke, ax: number, ay: number, bx: 
 	}
 	return false;
 }
+
+// ---------------------------------------------------------------------------
+// Lasso selection
+// ---------------------------------------------------------------------------
+
+/** Even-odd point-in-polygon test; polygon is a flat [x0, y0, x1, y1, …] list. */
+export function pointInPolygon(x: number, y: number, poly: readonly number[]): boolean {
+	let inside = false;
+	const n = poly.length / 2;
+	for (let i = 0, j = n - 1; i < n; j = i++) {
+		const xi = poly[2 * i];
+		const yi = poly[2 * i + 1];
+		const xj = poly[2 * j];
+		const yj = poly[2 * j + 1];
+		if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+	}
+	return inside;
+}
+
+/** A stroke is selected when at least half of its points are inside the lasso. */
+export function strokeInLasso(stroke: InkStroke, poly: readonly number[]): boolean {
+	if (poly.length < 6) return false;
+	const p = stroke.pts;
+	let inside = 0;
+	const n = p.length / 3;
+	for (let i = 0; i < p.length; i += 3) if (pointInPolygon(p[i], p[i + 1], poly)) inside++;
+	return inside > 0 && inside >= n * 0.5;
+}
+
+export interface Box2 {
+	minX: number;
+	minY: number;
+	maxX: number;
+	maxY: number;
+}
+
+/** Bounds of several strokes, padded by half their width. */
+export function boundsOf(strokes: readonly InkStroke[]): Box2 | null {
+	if (!strokes.length) return null;
+	const out = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+	for (const s of strokes) {
+		const b = strokeBounds(s);
+		const pad = s.width / 2;
+		out.minX = Math.min(out.minX, b.minX - pad);
+		out.minY = Math.min(out.minY, b.minY - pad);
+		out.maxX = Math.max(out.maxX, b.maxX + pad);
+		out.maxY = Math.max(out.maxY, b.maxY + pad);
+	}
+	return out;
+}
+
+/** Moves/scales a stroke: x' = ox + (x − ox)·s + dx. Width scales too. */
+export function transformStroke(stroke: InkStroke, dx: number, dy: number, scale: number, ox: number, oy: number, id: string): InkStroke {
+	const pts = stroke.pts.slice();
+	for (let i = 0; i < pts.length; i += 3) {
+		pts[i] = Math.round((ox + (pts[i] - ox) * scale + dx) * 100) / 100;
+		pts[i + 1] = Math.round((oy + (pts[i + 1] - oy) * scale + dy) * 100) / 100;
+	}
+	return { ...stroke, id, pts, width: Math.round(stroke.width * scale * 100) / 100 };
+}
+
+// ---------------------------------------------------------------------------
+// Partial ("pixel") eraser
+// ---------------------------------------------------------------------------
+
+/**
+ * Cuts the part of a stroke that the eraser segment A→B (radius r) passes over.
+ * Returns the remaining pieces (each a flat [x, y, p] list with ≥ 2 points),
+ * or null when the eraser misses the stroke.
+ */
+export function splitStroke(stroke: InkStroke, ax: number, ay: number, bx: number, by: number, radius: number): number[][] | null {
+	if (!eraserHitsStroke(stroke, ax, ay, bx, by, radius)) return null;
+	const reach = radius + stroke.width * 0.35;
+	const step = Math.max(0.3, radius / 3);
+	// Resample so long segments can be cut in the middle.
+	const src = stroke.pts;
+	const dense: number[] = [];
+	for (let i = 0; i < src.length; i += 3) {
+		if (i + 5 < src.length) {
+			const [x0, y0, p0, x1, y1, p1] = [src[i], src[i + 1], src[i + 2], src[i + 3], src[i + 4], src[i + 5]];
+			const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step));
+			for (let k = 0; k < n; k++) {
+				const t = k / n;
+				dense.push(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, p0 + (p1 - p0) * t);
+			}
+		} else {
+			dense.push(src[i], src[i + 1], src[i + 2]);
+		}
+	}
+	const pieces: number[][] = [];
+	let run: number[] = [];
+	let cut = false;
+	for (let i = 0; i < dense.length; i += 3) {
+		const erased = pointSegmentDistance(dense[i], dense[i + 1], ax, ay, bx, by) <= reach;
+		if (erased) {
+			cut = true;
+			if (run.length >= 6) pieces.push(run);
+			run = [];
+		} else {
+			run.push(Math.round(dense[i] * 100) / 100, Math.round(dense[i + 1] * 100) / 100, Math.round(dense[i + 2] * 100) / 100);
+		}
+	}
+	if (run.length >= 6) pieces.push(run);
+	return cut ? pieces : null;
+}

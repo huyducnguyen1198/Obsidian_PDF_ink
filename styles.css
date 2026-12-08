@@ -24,13 +24,12 @@
 .pdf-ink-toolbar {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	flex-wrap: wrap; /* narrow screens (iPad portrait): wrap to a second row instead of hiding buttons */
+	gap: 4px 6px;
 	flex: none;
 	padding: 4px 8px;
 	border-bottom: 1px solid var(--background-modifier-border);
 	background: var(--background-primary);
-	overflow-x: auto;
-	scrollbar-width: none;
 	-webkit-user-select: none;
 	user-select: none;
 }
@@ -248,4 +247,363 @@
 	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
 	pointer-events: none;
 	opacity: 0.85;
+}
+
+/* ======================= v0.2 ======================= */
+
+.pdf-ink-root {
+	position: relative;
+}
+
+.is-hidden {
+	display: none !important;
+}
+
+/* chips (small text buttons) */
+.pdf-ink-chip {
+	height: 30px;
+	padding: 0 10px;
+	border-radius: 15px;
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+	background: var(--background-modifier-hover) !important;
+	box-shadow: none !important;
+	flex: none;
+}
+
+.pdf-ink-chip.is-active {
+	background: var(--interactive-accent) !important;
+	color: var(--text-on-accent);
+}
+
+.pdf-ink-chip:disabled {
+	opacity: 0.4;
+}
+
+.pdf-ink-chip.mod-warning {
+	background: var(--background-modifier-error) !important;
+	color: var(--text-on-accent);
+	margin-top: 8px;
+	width: 100%;
+}
+
+.pdf-ink-style:has(.pdf-ink-chip) {
+	gap: 4px;
+}
+
+/* floating panels: palette, page menu, gesture menu */
+.pdf-ink-popover {
+	position: absolute;
+	z-index: 30;
+	padding: 10px;
+	border-radius: 14px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+	max-width: min(420px, calc(100% - 12px));
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.pdf-ink-palette-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	flex-wrap: wrap;
+}
+
+.pdf-ink-palette-row + .pdf-ink-palette-row:not(:empty) {
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.pdf-ink-popover .pdf-ink-btn {
+	width: 40px;
+	height: 40px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+	border-radius: var(--radius-s);
+}
+
+.pdf-ink-popover .pdf-ink-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.pdf-ink-menu-title {
+	font-size: var(--font-ui-smaller);
+	font-weight: 600;
+	color: var(--text-muted);
+	margin: 2px 2px 6px;
+}
+
+.pdf-ink-menu-row {
+	display: flex;
+	gap: 8px;
+	margin-bottom: 10px;
+}
+
+.pdf-ink-menu-note {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	margin-top: 6px;
+	max-width: 280px;
+}
+
+.pdf-ink-template {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	height: auto;
+	padding: 6px;
+	border-radius: 8px;
+	background: transparent !important;
+	box-shadow: none !important;
+	font-size: var(--font-ui-smaller);
+}
+
+.pdf-ink-template.is-active {
+	outline: 2px solid var(--interactive-accent);
+}
+
+.pdf-ink-template-preview {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 3px;
+	background: #fff;
+}
+
+.pdf-ink-switch-row {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 8px 4px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	cursor: pointer;
+	min-width: 280px;
+}
+
+.pdf-ink-switch-text {
+	flex: 1;
+}
+
+.pdf-ink-switch-label {
+	font-size: var(--font-ui-small);
+}
+
+.pdf-ink-switch-desc {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+
+.pdf-ink-switch {
+	width: 20px;
+	height: 20px;
+	flex: none;
+	accent-color: var(--interactive-accent);
+}
+
+/* lasso action bar */
+.pdf-ink-selection-bar {
+	position: absolute;
+	z-index: 20;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px 6px;
+	border-radius: 12px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
+}
+
+.pdf-ink-selection-bar .pdf-ink-btn {
+	width: 36px;
+	height: 36px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+}
+
+/* toast */
+.pdf-ink-toast {
+	position: absolute;
+	left: 50%;
+	bottom: 48px;
+	transform: translateX(-50%) translateY(8px);
+	z-index: 25;
+	padding: 6px 14px;
+	border-radius: 16px;
+	background: rgba(30, 30, 30, 0.88);
+	color: #fff;
+	font-size: var(--font-ui-small);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.15s, transform 0.15s;
+	white-space: nowrap;
+}
+
+.pdf-ink-toast.is-visible {
+	opacity: 1;
+	transform: translateX(-50%) translateY(0);
+}
+
+/* sidebar: thumbnails + outline */
+.pdf-ink-sidebar {
+	position: absolute;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	z-index: 15;
+	width: 172px;
+	display: flex;
+	flex-direction: column;
+	background: var(--background-primary);
+	border-right: 1px solid var(--background-modifier-border);
+	box-shadow: 4px 0 16px rgba(0, 0, 0, 0.12);
+	transform: translateX(-105%);
+	transition: transform 0.18s ease;
+}
+
+.pdf-ink-sidebar.is-open {
+	transform: translateX(0);
+}
+
+.pdf-ink-sidebar-tabs {
+	display: flex;
+	gap: 6px;
+	padding: 8px;
+	flex: none;
+}
+
+.pdf-ink-thumbs,
+.pdf-ink-outline {
+	flex: 1;
+	overflow-y: auto;
+	padding: 4px 12px 16px;
+	-webkit-overflow-scrolling: touch;
+}
+
+.pdf-ink-thumb {
+	margin-bottom: 12px;
+	cursor: pointer;
+	text-align: center;
+}
+
+.pdf-ink-thumb-frame {
+	width: 100%;
+	background: #fff;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 3px;
+	overflow: hidden;
+}
+
+.pdf-ink-thumb-frame canvas {
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+.pdf-ink-thumb.is-current .pdf-ink-thumb-frame {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.pdf-ink-thumb-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	margin-top: 3px;
+}
+
+.pdf-ink-outline-item {
+	padding: 6px 8px;
+	border-radius: 6px;
+	font-size: var(--font-ui-small);
+	cursor: pointer;
+	line-height: 1.3;
+}
+
+.pdf-ink-outline-item:hover {
+	background: var(--background-modifier-hover);
+}
+
+.pdf-ink-empty {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	padding: 8px;
+}
+
+/* text selection mode (pdf.js text layer) */
+.pdf-ink-page .textLayer {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	overflow: clip;
+	opacity: 1;
+	line-height: 1;
+	text-align: initial;
+	-webkit-text-size-adjust: none;
+	text-size-adjust: none;
+	forced-color-adjust: none;
+	transform-origin: 0 0;
+	--min-font-size: 1;
+	--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+	--min-font-size-inv: calc(1 / var(--min-font-size));
+}
+
+.pdf-ink-page .textLayer :is(span, br) {
+	color: transparent;
+	position: absolute;
+	white-space: pre;
+	cursor: text;
+	transform-origin: 0% 0%;
+}
+
+.pdf-ink-page .textLayer > :not(.markedContent),
+.pdf-ink-page .textLayer .markedContent span:not(.markedContent) {
+	z-index: 1;
+	--font-height: 0;
+	font-size: calc(var(--text-scale-factor) * var(--font-height));
+	--scale-x: 1;
+	--rotate: 0deg;
+	transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+
+.pdf-ink-page .textLayer .markedContent {
+	display: contents;
+}
+
+.pdf-ink-page .textLayer ::selection {
+	background: rgba(0, 110, 255, 0.28);
+}
+
+.pdf-ink-page .textLayer .endOfContent {
+	display: block;
+	position: absolute;
+	inset: 100% 0 0;
+	z-index: 0;
+	cursor: default;
+	user-select: none;
+}
+
+.pdf-ink-root[data-tool='text'] .pdf-ink-scroller {
+	-webkit-user-select: text;
+	user-select: text;
+	-webkit-touch-callout: default;
+}
+
+.pdf-ink-root[data-tool='lasso'] .pdf-ink-page,
+.pdf-ink-root[data-tool='laser'] .pdf-ink-page {
+	cursor: crosshair;
+}
+
+/* pages you added */
+.pdf-ink-page.is-inserted {
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(80, 120, 230, 0.15);
 }

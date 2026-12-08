@@ -1,0 +1,113 @@
+import { eraserHitsStroke } from '../../geometry';
+import { InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
+import { WIDTHS } from '../../prefs';
+import { drawStroke } from '../../render';
+import { isScribble, recognizeShape, straightLine } from '../../shapes';
+import type { EditorContext, LiveDraw, PagePoint, PageSlot, ToolHandler } from '../types';
+
+interface LiveStroke {
+	slot: PageSlot;
+	tool: InkTool;
+	color: string;
+	width: number;
+	pts: number[];
+	shape?: ShapeKind;
+}
+
+/** Pen and highlighter. Hold the Pencil still at the end of a stroke to snap it to a shape. */
+export class InkHandler implements ToolHandler {
+	private live: LiveStroke | null = null;
+
+	constructor(private readonly ctx: EditorContext, private readonly tool: InkTool) {}
+
+	begin(p: PagePoint): void {
+		const style = this.ctx.prefs[this.tool];
+		this.live = {
+			slot: p.slot,
+			tool: this.tool,
+			color: style.color,
+			width: WIDTHS[this.tool][style.size] ?? WIDTHS[this.tool][1],
+			pts: [p.x, p.y, p.pressure],
+		};
+		this.ctx.requestLive();
+	}
+
+	move(p: PagePoint): void {
+		const live = this.live;
+		if (!live) return;
+		if (live.shape) {
+			// After snapping, a straight line keeps following the Pencil; other shapes stay put.
+			if (live.shape === 'line') {
+				live.pts[3] = p.x;
+				live.pts[4] = p.y;
+				this.ctx.requestLive();
+			}
+			return;
+		}
+		const n = live.pts.length;
+		const minDist = 0.4 / this.ctx.scaleOf(live.slot);
+		if (Math.hypot(p.x - live.pts[n - 3], p.y - live.pts[n - 2]) < minDist) return;
+		live.pts.push(p.x, p.y, p.pressure);
+		this.ctx.requestLive();
+	}
+
+	hold(): void {
+		const live = this.live;
+		if (!live || live.shape || !this.ctx.holdShapes) return;
+		const shape = this.tool === 'highlighter' ? straightLine(live.pts) : recognizeShape(live.pts);
+		if (!shape) return;
+		live.pts = shape.pts;
+		live.shape = shape.kind;
+		this.ctx.requestLive();
+	}
+
+	end(): void {
+		const live = this.live;
+		this.live = null;
+		if (!live) return;
+		if (live.tool === 'pen' && !live.shape && this.ctx.scribbleErase && this.scribbleErase(live)) return;
+		const stroke: InkStroke = {
+			id: newId(),
+			tool: live.tool,
+			color: live.color,
+			width: live.width,
+			t: Date.now(),
+			pts: live.pts,
+		};
+		if (live.shape) stroke.shape = live.shape;
+		this.ctx.commit({ addStrokes: [{ page: live.slot.key, stroke }] });
+		this.ctx.requestLive();
+	}
+
+	/** A zigzag scribbled over ink erases the strokes it covers instead of drawing. */
+	private scribbleErase(live: LiveStroke): boolean {
+		if (!isScribble(live.pts)) return false;
+		const reach = Math.max(live.width, 2);
+		const p = live.pts;
+		const hits: RemovedStroke[] = [];
+		this.ctx.doc.strokesOn(live.slot.key).forEach((s, index) => {
+			for (let i = 0; i + 5 < p.length; i += 3) {
+				if (eraserHitsStroke(s, p[i], p[i + 1], p[i + 3], p[i + 4], reach)) {
+					hits.push({ page: live.slot.key, index, stroke: s });
+					return;
+				}
+			}
+		});
+		if (!hits.length) return false; // nothing underneath: keep it as a drawing
+		this.ctx.commit({ removeStrokes: hits });
+		this.ctx.toast(`Scribble erased ${hits.length} stroke${hits.length > 1 ? 's' : ''} (undo to restore)`);
+		this.ctx.requestLive();
+		return true;
+	}
+
+	cancel(): void {
+		this.live = null;
+		this.ctx.requestLive();
+	}
+
+	drawLive(L: LiveDraw): void {
+		const live = this.live;
+		if (!live || !L.page(live.slot)) return;
+		drawStroke(L.ctx, live, false);
+	}
+}

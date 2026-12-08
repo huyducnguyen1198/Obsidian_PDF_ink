@@ -1,160 +1,186 @@
 %PDF-1.4
 1 0 obj
-<< /Type /Catalog /Pages 2 0 R >>
+<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R 11 0 R] /Count 4 >>
+<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R] /Count 4 >>
 endobj
 3 0 obj
-<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+<< /Type /Outlines /First 15 0 R /Last 17 0 R /Count 3 >>
 endobj
 4 0 obj
-<< /Length 679 >>
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 11 0 R /Annots [9 0 R 10 0 R] >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 12 0 R >>
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 4 0 R >> >> /Contents 13 0 R >>
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 14 0 R >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Link /Rect [54 720 150 736] /Border [0 0 0] /A << /S /URI /URI (https://example.com/) >> >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Link /Rect [198 720 270 736] /Border [0 0 0] /Dest [6 0 R /XYZ 0 842 0] >>
+endobj
+11 0 obj
+<< /Length 794 >>
 stream
 BT /F1 24 Tf 56 772 Td (Page 1 - Lecture notes) Tj ET
 BT /F1 11 Tf 56 742 Td (The quick brown fox jumps over the lazy dog. Write between the lines.) Tj ET
+BT /F1 11 Tf 0 0 0.8 rg 56 724 Td (Open example.com) Tj ET
+BT /F1 11 Tf 0 0 0.8 rg 200 724 Td (Go to page 2) Tj ET
 0.75 0.82 0.95 RG 0.6 w
-56 712 m 539 712 l S
-56 684 m 539 684 l S
-56 656 m 539 656 l S
-56 628 m 539 628 l S
-56 600 m 539 600 l S
-56 572 m 539 572 l S
-56 544 m 539 544 l S
-56 516 m 539 516 l S
-56 488 m 539 488 l S
-56 460 m 539 460 l S
-56 432 m 539 432 l S
-56 404 m 539 404 l S
-56 376 m 539 376 l S
-56 348 m 539 348 l S
-56 320 m 539 320 l S
-56 292 m 539 292 l S
-56 264 m 539 264 l S
-56 236 m 539 236 l S
-56 208 m 539 208 l S
-56 180 m 539 180 l S
-56 152 m 539 152 l S
-56 124 m 539 124 l S
-56 96 m 539 96 l S
-56 68 m 539 68 l S
+56 702 m 539 702 l S
+56 674 m 539 674 l S
+56 646 m 539 646 l S
+56 618 m 539 618 l S
+56 590 m 539 590 l S
+56 562 m 539 562 l S
+56 534 m 539 534 l S
+56 506 m 539 506 l S
+56 478 m 539 478 l S
+56 450 m 539 450 l S
+56 422 m 539 422 l S
+56 394 m 539 394 l S
+56 366 m 539 366 l S
+56 338 m 539 338 l S
+56 310 m 539 310 l S
+56 282 m 539 282 l S
+56 254 m 539 254 l S
+56 226 m 539 226 l S
+56 198 m 539 198 l S
+56 170 m 539 170 l S
+56 142 m 539 142 l S
+56 114 m 539 114 l S
+56 86 m 539 86 l S
+56 58 m 539 58 l S
 endstream
 endobj
-5 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
-endobj
-6 0 obj
+12 0 obj
 << /Length 675 >>
 stream
 BT /F1 24 Tf 56 772 Td (Page 2 - Exercises) Tj ET
 BT /F1 11 Tf 56 742 Td (The quick brown fox jumps over the lazy dog. Write between the lines.) Tj ET
 0.75 0.82 0.95 RG 0.6 w
-56 712 m 539 712 l S
-56 684 m 539 684 l S
-56 656 m 539 656 l S
-56 628 m 539 628 l S
-56 600 m 539 600 l S
-56 572 m 539 572 l S
-56 544 m 539 544 l S
-56 516 m 539 516 l S
-56 488 m 539 488 l S
-56 460 m 539 460 l S
-56 432 m 539 432 l S
-56 404 m 539 404 l S
-56 376 m 539 376 l S
-56 348 m 539 348 l S
-56 320 m 539 320 l S
-56 292 m 539 292 l S
-56 264 m 539 264 l S
-56 236 m 539 236 l S
-56 208 m 539 208 l S
-56 180 m 539 180 l S
-56 152 m 539 152 l S
-56 124 m 539 124 l S
-56 96 m 539 96 l S
-56 68 m 539 68 l S
+56 702 m 539 702 l S
+56 674 m 539 674 l S
+56 646 m 539 646 l S
+56 618 m 539 618 l S
+56 590 m 539 590 l S
+56 562 m 539 562 l S
+56 534 m 539 534 l S
+56 506 m 539 506 l S
+56 478 m 539 478 l S
+56 450 m 539 450 l S
+56 422 m 539 422 l S
+56 394 m 539 394 l S
+56 366 m 539 366 l S
+56 338 m 539 338 l S
+56 310 m 539 310 l S
+56 282 m 539 282 l S
+56 254 m 539 254 l S
+56 226 m 539 226 l S
+56 198 m 539 198 l S
+56 170 m 539 170 l S
+56 142 m 539 142 l S
+56 114 m 539 114 l S
+56 86 m 539 86 l S
+56 58 m 539 58 l S
 endstream
 endobj
-7 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
-endobj
-8 0 obj
-<< /Length 494 >>
+13 0 obj
+<< /Length 492 >>
 stream
 BT /F1 24 Tf 56 525 Td (Page 3 - Landscape slide) Tj ET
 BT /F1 11 Tf 56 495 Td (The quick brown fox jumps over the lazy dog. Write between the lines.) Tj ET
 0.75 0.82 0.95 RG 0.6 w
-56 465 m 786 465 l S
-56 437 m 786 437 l S
-56 409 m 786 409 l S
-56 381 m 786 381 l S
-56 353 m 786 353 l S
-56 325 m 786 325 l S
-56 297 m 786 297 l S
-56 269 m 786 269 l S
-56 241 m 786 241 l S
-56 213 m 786 213 l S
-56 185 m 786 185 l S
-56 157 m 786 157 l S
-56 129 m 786 129 l S
-56 101 m 786 101 l S
-56 73 m 786 73 l S
+56 455 m 786 455 l S
+56 427 m 786 427 l S
+56 399 m 786 399 l S
+56 371 m 786 371 l S
+56 343 m 786 343 l S
+56 315 m 786 315 l S
+56 287 m 786 287 l S
+56 259 m 786 259 l S
+56 231 m 786 231 l S
+56 203 m 786 203 l S
+56 175 m 786 175 l S
+56 147 m 786 147 l S
+56 119 m 786 119 l S
+56 91 m 786 91 l S
+56 63 m 786 63 l S
 endstream
 endobj
-9 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
-endobj
-10 0 obj
+14 0 obj
 << /Length 673 >>
 stream
 BT /F1 24 Tf 56 772 Td (Page 4 - Summary) Tj ET
 BT /F1 11 Tf 56 742 Td (The quick brown fox jumps over the lazy dog. Write between the lines.) Tj ET
 0.75 0.82 0.95 RG 0.6 w
-56 712 m 539 712 l S
-56 684 m 539 684 l S
-56 656 m 539 656 l S
-56 628 m 539 628 l S
-56 600 m 539 600 l S
-56 572 m 539 572 l S
-56 544 m 539 544 l S
-56 516 m 539 516 l S
-56 488 m 539 488 l S
-56 460 m 539 460 l S
-56 432 m 539 432 l S
-56 404 m 539 404 l S
-56 376 m 539 376 l S
-56 348 m 539 348 l S
-56 320 m 539 320 l S
-56 292 m 539 292 l S
-56 264 m 539 264 l S
-56 236 m 539 236 l S
-56 208 m 539 208 l S
-56 180 m 539 180 l S
-56 152 m 539 152 l S
-56 124 m 539 124 l S
-56 96 m 539 96 l S
-56 68 m 539 68 l S
+56 702 m 539 702 l S
+56 674 m 539 674 l S
+56 646 m 539 646 l S
+56 618 m 539 618 l S
+56 590 m 539 590 l S
+56 562 m 539 562 l S
+56 534 m 539 534 l S
+56 506 m 539 506 l S
+56 478 m 539 478 l S
+56 450 m 539 450 l S
+56 422 m 539 422 l S
+56 394 m 539 394 l S
+56 366 m 539 366 l S
+56 338 m 539 338 l S
+56 310 m 539 310 l S
+56 282 m 539 282 l S
+56 254 m 539 254 l S
+56 226 m 539 226 l S
+56 198 m 539 198 l S
+56 170 m 539 170 l S
+56 142 m 539 142 l S
+56 114 m 539 114 l S
+56 86 m 539 86 l S
+56 58 m 539 58 l S
 endstream
 endobj
-11 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>
+15 0 obj
+<< /Title (Introduction) /Parent 3 0 R /Next 16 0 R /Dest [5 0 R /Fit] >>
+endobj
+16 0 obj
+<< /Title (Exercises) /Parent 3 0 R /Prev 15 0 R /Next 17 0 R /Dest [6 0 R /Fit] >>
+endobj
+17 0 obj
+<< /Title (Slides) /Parent 3 0 R /Prev 16 0 R /Dest [7 0 R /Fit] >>
 endobj
 xref
-0 12
+0 18
 0000000000 65535 f 
 0000000009 00000 n 
-0000000058 00000 n 
-0000000134 00000 n 
-0000000204 00000 n 
-0000000933 00000 n 
-0000001059 00000 n 
-0000001784 00000 n 
-0000001910 00000 n 
-0000002454 00000 n 
-0000002580 00000 n 
-0000003304 00000 n 
+0000000074 00000 n 
+0000000149 00000 n 
+0000000222 00000 n 
+0000000292 00000 n 
+0000000442 00000 n 
+0000000569 00000 n 
+0000000696 00000 n 
+0000000823 00000 n 
+0000000956 00000 n 
+0000001073 00000 n 
+0000001918 00000 n 
+0000002644 00000 n 
+0000003187 00000 n 
+0000003911 00000 n 
+0000004001 00000 n 
+0000004101 00000 n 
 trailer
-<< /Size 12 /Root 1 0 R >>
+<< /Size 18 /Root 1 0 R >>
 startxref
-3432
+4185
 %%EOF

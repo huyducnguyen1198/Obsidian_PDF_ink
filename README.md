@@ -15,14 +15,27 @@ other devices along with the rest of your vault.
 
 ## Features
 
+**Writing**
 - ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored.
-- 🖊️ **Pen** with pressure, 🖍️ **highlighter** that sits under your writing, 🧽 **eraser**
-- 🎨 4 colours per tool, a custom colour picker, and 3 sizes
-- ↩️ **Undo / redo:** two-finger tap / three-finger tap, or ⌘Z / ⇧⌘Z
+- 🖊️ **Pen** with pressure, 🖍️ **highlighter** that sits under your writing
+- 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
+- ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools
+- 📐 **Hold to snap shapes:** pause at the end of a line, circle, box or triangle and it straightens out
+- ➰ **Lasso:** circle strokes to move, resize, recolour, duplicate or delete them
+- 🔴 **Laser pointer** for presenting (never saved)
+
+**Pages & PDF**
+- 📄 **Add pages** (blank, lined, grid or dotted) anywhere; your PDF file stays untouched
+- 🗂️ **Page thumbnails** and the PDF's **outline** in a sidebar
+- 🔤 **Select PDF text** to highlight or copy it, and tap **links** inside the PDF
+- 📤 **Export an annotated PDF** with your ink drawn in, to share or print
+
+**Everything else**
+- 🎨 Hold the Pencil still for half a second to open a **tool palette** right at the tip
+- ↩️ **Undo / redo:** toolbar, two-finger / three-finger tap, or ⌘Z / ⇧⌘Z
 - 🔍 **Zoom:** pinch, or the − / ↔ / + buttons
-- 💾 **Autosave.** Your PDF is never modified.
-- 🔄 **Mac ↔ iPad safe:** writing done on two devices is merged, not overwritten
-- 📍 Reopens at the page you were on, and `[[file.pdf#page=5]]` links work
+- 💾 **Autosave**, and **Mac ↔ iPad safe**: writing from both devices is merged, not overwritten
+- ✋ Every gesture can be switched off from the toolbar
 
 ## 📱 Install on iPad
 
@@ -64,18 +77,26 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 
 | To… | Do this |
 |---|---|
-| Write | Apple Pencil (or mouse) |
-| Scroll | One finger |
-| Zoom | Pinch with two fingers, or the − / ↔ / + buttons |
+| Write / scroll | Apple Pencil writes, one finger scrolls |
+| Switch tools fast | **Hold the Pencil still** on the page → tool palette at the tip |
+| Erase without switching | **Scribble** back and forth over it with the pen |
+| Go back to the pen | Tap the eraser, lasso or laser button **again** |
+| Straight line, circle, box | Draw it, then **keep the Pencil still** for a moment at the end |
+| Move or resize writing | Lasso ➰ → circle it → drag it, or drag the corner handle |
 | Undo / redo | Two-finger tap / three-finger tap |
-| Highlight | Highlighter tool; it goes *under* your writing |
-| Erase | Eraser tool, then touch a stroke |
-| Pick a colour | Tap a colour dot, or the 🌈 dot for any colour |
-| Use Obsidian's normal PDF viewer | 📖 button at the top right of the tab |
+| Add a page | Page button ⊕ → pick blank, lined, grid or dotted |
+| Jump around | Sidebar ▤ → page thumbnails or the PDF's outline |
+| Highlight PDF text | Text tool **I** → select text → **Highlight** |
+| Share with your ink | ⋯ menu at the top of the tab → **Export annotated PDF** |
+| Turn gestures on or off | ✋ button on the toolbar |
+| Keyboard (iPad keyboard or Mac) | **P** pen · **H** highlighter · **E** eraser · **L** lasso · **K** laser · **T** text · ⌘Z undo |
 
-Prefer Obsidian's viewer by default? Turn off **Open PDFs with PDF Ink** in the
-plugin's settings. You can still pick **Write on PDF** from any PDF's right-click
-menu.
+Prefer Obsidian's own PDF viewer? Use the 📖 button at the top right, or turn
+off **Open PDFs with PDF Ink** in the plugin's settings.
+
+> **Apple Pencil double-tap and squeeze** only reach native apps; Obsidian doesn't
+> pass them to plugins ([feature request](https://forum.obsidian.md/t/expose-apple-pencil-double-tap-native-pencil-interactions-to-mobile-plugins/118705)).
+> Holding the Pencil still (palette) and scribble-to-erase are the stand-ins.
 
 ## Where is my writing saved?
 
@@ -83,7 +104,7 @@ Next to the PDF, in a small text file:
 
 ```
 Lecture.pdf            ← your PDF, never changed
-Lecture.pdf.ink.json   ← your handwriting (editable strokes)
+Lecture.pdf.ink.json   ← your handwriting (editable strokes) and any pages you added
 ```
 
 If you rename or move the PDF inside Obsidian, its ink file moves with it.
@@ -91,16 +112,9 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
 ## Roadmap
 
 - [x] **v0.1:** write, highlight, erase, undo, zoom, autosave, Mac ↔ iPad
-- [ ] **v0.2:** add blank or lined pages · page thumbnails and outline · lasso (move,
-  resize, recolour) · partial eraser · hold to snap shapes · laser pointer ·
-  select and highlight PDF text · clickable links · export an annotated PDF
-- [ ] **Later:** text boxes, images, ink inside embedded PDFs
-
-> **About Apple Pencil double-tap and squeeze:** iPadOS only sends these to native
-> apps, and Obsidian doesn't pass them on to plugins
-> ([feature request](https://forum.obsidian.md/t/expose-apple-pencil-double-tap-native-pencil-interactions-to-mobile-plugins/118705)).
-> v0.2 adds stand-ins: hold the Pencil still for a tool palette, and tap with one
-> finger to switch between pen and eraser.
+- [x] **v0.2:** add pages · thumbnails and outline · lasso · partial eraser · scribble to erase ·
+  shapes · laser · tool palette · select and highlight PDF text · links · export annotated PDF
+- [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing
 

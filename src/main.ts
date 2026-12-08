@@ -66,6 +66,28 @@ export default class PdfInkPlugin extends Plugin {
 			},
 		});
 		this.addCommand({
+			id: 'export-annotated-pdf',
+			name: 'Export annotated PDF',
+			checkCallback: (checking) => {
+				const view = this.app.workspace.getActiveViewOfType(PdfInkView);
+				if (!view?.editor) return false;
+				if (!checking) void view.exportAnnotated();
+				return true;
+			},
+		});
+		for (const [where, label] of [['after', 'Add a page after this one'], ['before', 'Add a page before this one']] as const) {
+			this.addCommand({
+				id: `add-page-${where}`,
+				name: label,
+				checkCallback: (checking) => {
+					const view = this.app.workspace.getActiveViewOfType(PdfInkView);
+					if (!view?.editor) return false;
+					if (!checking) view.editor.insertPage(where, this.settings.prefs.template);
+					return true;
+				},
+			});
+		}
+		this.addCommand({
 			id: 'undo',
 			name: 'Undo ink',
 			checkCallback: (checking) => {
