@@ -24,30 +24,41 @@ other devices along with the rest of your vault.
 - 🔄 **Mac ↔ iPad safe:** writing done on two devices is merged, not overwritten
 - 📍 Reopens at the page you were on, and `[[file.pdf#page=5]]` links work
 
-## Install
+## 📱 Install on iPad
 
-### Easiest: with BRAT (iPad, iPhone, Mac, Windows)
+About 2 minutes, all on the iPad, no computer needed.
 
-[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs plugins straight from GitHub and keeps them updated.
-
-1. In Obsidian go to **Settings → Community plugins → Browse**, search for **BRAT**, then **Install** and **Enable** it.
-2. Open **Settings → BRAT → Add beta plugin** and paste:
+1. **Get BRAT** (it installs plugins straight from GitHub).
+   Open Obsidian → ⚙️ **Settings** → **Community plugins**. Turn off *Restricted mode*
+   if it's on, then tap **Browse**, search **BRAT**, tap **Install**, then **Enable**.
+2. **Add PDF Ink.** In Settings, open **BRAT** (under *Community plugins* in the
+   sidebar) → **Add beta plugin**, paste this, and tap **Add plugin**:
    ```
    huyducnguyen1198/Obsidian_PDF_ink
    ```
-   then tap **Add plugin**.
-3. Go to **Settings → Community plugins** and switch on **PDF Ink**.
-4. Tap any PDF in your vault. That's it ✍️
+3. **Turn it on:** Settings → **Community plugins** → switch on **PDF Ink**.
+4. **Open any PDF** in your vault and write with your Apple Pencil ✍️
 
-### Manual
+BRAT keeps PDF Ink up to date on its own.
 
+> 🔜 **Coming soon:** PDF Ink in Obsidian's official plugin directory. Then installing
+> is just **Browse → search "PDF Ink" → Install**, with no BRAT needed.
+
+<details>
+<summary><b>Other ways to install</b> (Mac/PC, iCloud, manual)</summary>
+
+**Same steps on Mac or PC.** BRAT works on every platform.
+
+**Manual:**
 1. Download `main.js`, `manifest.json` and `styles.css` from the [latest release](../../releases/latest).
 2. Put them in your vault, in the folder `.obsidian/plugins/pdf-ink/`.
-3. Restart Obsidian, then switch on **PDF Ink** under **Settings → Community plugins**.
+3. Restart Obsidian and switch on **PDF Ink** under Settings → Community plugins.
 
-> If your vault syncs through **iCloud**, installing on the Mac is enough; the plugin
-> reaches your iPad on its own. With **Obsidian Sync**, turn on *Installed community
-> plugins* and *Sync all other types* in the Sync settings.
+**Vault in iCloud?** Installing on your Mac is enough; the plugin syncs to the
+iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* and
+*Sync all other types* in the Sync settings.
+
+</details>
 
 ## How to use
 
