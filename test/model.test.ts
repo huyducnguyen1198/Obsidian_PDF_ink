@@ -470,16 +470,26 @@ describe('scribble to erase', () => {
 		expect(analyzeScribble(letters, 'normal', 4).isScribble).toBe(true);
 	});
 
-	it('sensitivity changes how many strokes are needed', () => {
-		const four = zigzag(4);
-		expect(analyzeScribble(four, 'easy').isScribble).toBe(true);
-		expect(analyzeScribble(four, 'normal').isScribble).toBe(false);
-		expect(analyzeScribble(four, 'normal').reason).toMatch(/Only 4 back-and-forth strokes \(need 5\)/);
-		expect(analyzeScribble(zigzag(5), 'normal').isScribble).toBe(true);
-		expect(analyzeScribble(zigzag(5), 'strict').isScribble).toBe(false);
+	it('sensitivity changes how many strokes are needed (Normal: 4)', () => {
+		const three = zigzag(3);
+		expect(analyzeScribble(three, 'easy').isScribble).toBe(true);
+		expect(analyzeScribble(three, 'normal').isScribble).toBe(false);
+		expect(analyzeScribble(three, 'normal').reason).toMatch(/Only 3 back-and-forth strokes \(need 4\)/);
+		expect(analyzeScribble(zigzag(4), 'normal').isScribble).toBe(true);
+		expect(analyzeScribble(zigzag(4), 'strict').isScribble).toBe(false);
+		expect(analyzeScribble(zigzag(5), 'strict').isScribble).toBe(true);
+	});
+
+	it('a slow zigzag is writing, a fast one is a scribble', () => {
+		const z = zigzag(6); // ~700 px of strokes
+		expect(analyzeScribble(z, 'normal', 1, 400).isScribble).toBe(true); // ~1.8 px/ms, like your scribbles
+		const slow = analyzeScribble(z, 'normal', 1, 2000); // ~0.35 px/ms, like your handwriting
+		expect(slow.isScribble).toBe(false);
+		expect(slow.reason).toMatch(/Too slow/);
 	});
 
 	it('ignores a short zigzag (e.g. a "W" or "M")', () => {
+		expect(isScribble(zigzag(2))).toBe(false);
 		expect(isScribble(zigzag(3))).toBe(false);
 	});
 

@@ -22,7 +22,7 @@ other devices along with the rest of your vault.
 - 🖍️ **Highlighter** that sits under your writing
 - 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
-- ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools (tuned on real iPad handwriting so normal writing isn't mistaken for a scribble)
+- ✍️ **Scribble to erase:** scribble quickly back and forth (4 times) over writing with the pen; no need to switch tools (tuned on real iPad handwriting, by stroke length and speed, so normal writing isn't mistaken for a scribble)
 - 👆 **Tap → eraser:** tap the Pencil three times (or twice; your choice) on one spot, erase, lift, and you're back to your pen
 - 📐 **Hold to snap shapes:** pause at the end of a line, circle, box or triangle and it straightens out
 - ➰ **Lasso:** circle strokes to move, resize, recolour, duplicate or delete them

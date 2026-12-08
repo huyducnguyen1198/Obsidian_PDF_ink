@@ -108,9 +108,14 @@ read-only, so it never overwrites them. Full description in
 The practice pad (⋯ → *Practise scribble to erase*) saves each stroke, labelled
 "scribble" or "writing", to `.obsidian/plugins/pdf-ink/scribble-samples.json`
 (newest 300). With an iCloud vault that file syncs to the Mac, so real samples
-can drive changes to `analyzeScribble` in `src/shapes.ts`. v0.4's thresholds come from
-120 real samples: scribbles made back-and-forth strokes of 125–500 px, while zigzaggy
-handwriting ("m", "w") made strokes of 34–76 px. So Normal requires ≥ 90 px per stroke
-(on screen), which separated them perfectly (33/33 scribbles, 0/87 writing). Newer
-samples also store `durationMs`, so speed can be added later. The samples themselves
-are personal handwriting and are not committed to the repo.
+can drive changes to `analyzeScribble` in `src/shapes.ts`. Current thresholds (v0.5.1)
+come from 177 real samples:
+
+| Signal | Scribbles | Handwriting | Normal requires |
+|---|---|---|---|
+| Back-and-forth strokes | mostly 4–9 | 1–9 | ≥ 4 |
+| Average stroke length (screen px) | 125–500 | 34–76 for zigzaggy letters | ≥ 90 |
+| Speed (screen px/ms) | 1.35–2.44 | 0.09–0.73 | ≥ 1.0 |
+
+Result on the samples with timing: 33/36 scribbles caught, 0/17 handwriting strokes
+mistaken. The samples are personal handwriting and are not committed to the repo.

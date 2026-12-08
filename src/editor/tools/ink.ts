@@ -26,6 +26,7 @@ export class InkHandler implements ToolHandler {
 	private live: LiveStroke | null = null;
 	/** Running (doubled-angle) average of the Pencil's azimuth, for the fountain nib. */
 	private az = { c: 0, s: 0, w: 0 };
+	private startedAt = 0;
 
 	constructor(private readonly ctx: EditorContext, private readonly tool: InkTool) {}
 
@@ -41,6 +42,7 @@ export class InkHandler implements ToolHandler {
 		if (this.tool === 'pen' && style.nib === 'fountain') this.live.nib = 'fountain';
 		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
 		this.az = { c: 0, s: 0, w: 0 };
+		this.startedAt = performance.now();
 		this.trackAngle(p);
 		this.ctx.requestLive();
 	}
@@ -125,7 +127,8 @@ export class InkHandler implements ToolHandler {
 	 */
 	private scribbleErase(live: LiveStroke): boolean {
 		// Measured in screen pixels, so it behaves the same at any zoom.
-		if (!isScribble(live.pts, this.ctx.scribbleSensitivity, this.ctx.scaleOf(live.slot))) return false;
+		// Speed matters too: scribbles are fast, handwriting is slow.
+		if (!isScribble(live.pts, this.ctx.scribbleSensitivity, this.ctx.scaleOf(live.slot), performance.now() - this.startedAt)) return false;
 		const reach = Math.max(live.width, 2);
 		const p = live.pts;
 		let minX = Infinity;

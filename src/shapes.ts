@@ -148,14 +148,16 @@ export function recognizeShape(pts: readonly number[]): Shape | null {
 export type ScribbleSensitivity = 'easy' | 'normal' | 'strict';
 
 /**
- * `minLeg`: average length of each back-and-forth stroke, in screen pixels.
- * Tuned on real iPad samples: scribbles made strokes of 125–500 px, while
- * handwriting that zigzags ("m", "w", "e") made strokes of 34–76 px.
+ * Tuned on real iPad samples (177 strokes):
+ *  - `minLeg`: average length of each back-and-forth stroke, in screen pixels.
+ *    Scribbles: 125–500 px; zigzaggy handwriting ("m", "w", "e"): 34–76 px.
+ *  - `minSpeed`: screen pixels per millisecond. Scribbles: 1.35–2.44;
+ *    handwriting: 0.09–0.73. Only applied when the stroke's duration is known.
  */
-export const SCRIBBLE_LEVELS: Record<ScribbleSensitivity, { legs: number; swing: number; alternation: number; minLeg: number }> = {
-	easy: { legs: 4, swing: 0.3, alternation: 0.45, minLeg: 70 },
-	normal: { legs: 5, swing: 0.35, alternation: 0.55, minLeg: 90 },
-	strict: { legs: 6, swing: 0.45, alternation: 0.6, minLeg: 110 },
+export const SCRIBBLE_LEVELS: Record<ScribbleSensitivity, { legs: number; swing: number; alternation: number; minLeg: number; minSpeed: number }> = {
+	easy: { legs: 3, swing: 0.3, alternation: 0.45, minLeg: 70, minSpeed: 0.8 },
+	normal: { legs: 4, swing: 0.35, alternation: 0.55, minLeg: 90, minSpeed: 1.0 },
+	strict: { legs: 5, swing: 0.45, alternation: 0.6, minLeg: 110, minSpeed: 1.2 },
 };
 
 export interface ScribbleAnalysis {
@@ -170,6 +172,9 @@ export interface ScribbleAnalysis {
 	/** Average length of each back-and-forth stroke, in screen pixels. */
 	legLength: number;
 	legLengthNeeded: number;
+	/** Screen pixels per millisecond (null when the duration isn't known). */
+	speed: number | null;
+	speedNeeded: number;
 	/** Short, human-readable verdict. */
 	reason: string;
 }
@@ -207,9 +212,16 @@ function countLegs(values: number[], extent: number, swing: number): number {
  * one way, so it doesn't count. (In the editor a scribble must also cover
  * existing ink before anything is erased.)
  */
-export function analyzeScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal', pxPerUnit = 1): ScribbleAnalysis {
+export function analyzeScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal', pxPerUnit = 1, durationMs?: number): ScribbleAnalysis {
 	const level = SCRIBBLE_LEVELS[sensitivity];
-	const base = { legsNeeded: level.legs, alternationNeeded: level.alternation, legLength: 0, legLengthNeeded: level.minLeg };
+	const base = {
+		legsNeeded: level.legs,
+		alternationNeeded: level.alternation,
+		legLength: 0,
+		legLengthNeeded: level.minLeg,
+		speed: null as number | null,
+		speedNeeded: level.minSpeed,
+	};
 	const raw = toPoints(pts);
 	const fail = (reason: string, legs = 0, axis: ScribbleAnalysis['axis'] = 'sideways', alternation = 0): ScribbleAnalysis => ({
 		...base,
@@ -246,15 +258,18 @@ export function analyzeScribble(pts: readonly number[], sensitivity: ScribbleSen
 		total += Math.abs(d);
 	}
 	const alternation = total > 0 ? Math.round((1 - Math.abs(net) / total) * 100) / 100 : 0;
-	const legLength = Math.round((pathLength(raw) * pxPerUnit) / Math.max(1, legs));
+	const lengthPx = pathLength(raw) * pxPerUnit;
+	const legLength = Math.round(lengthPx / Math.max(1, legs));
 	base.legLength = legLength;
+	if (durationMs && durationMs > 0) base.speed = Math.round((lengthPx / durationMs) * 100) / 100;
 
 	if (legs < level.legs) return fail(`Only ${legs} back-and-forth stroke${legs === 1 ? '' : 's'} (need ${level.legs})`, legs, axis, alternation);
 	if (alternation < level.alternation) return fail('Turns one way like a circle, not back and forth', legs, axis, alternation);
 	if (legLength < level.minLeg) return fail('Strokes too short for a scribble (looks like handwriting)', legs, axis, alternation);
+	if (base.speed !== null && base.speed < level.minSpeed) return fail('Too slow for a scribble (looks like writing)', legs, axis, alternation);
 	return { ...base, isScribble: true, legs, axis, alternation, reason: `Scribble: ${legs} strokes ${axis}` };
 }
 
-export function isScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal', pxPerUnit = 1): boolean {
-	return analyzeScribble(pts, sensitivity, pxPerUnit).isScribble;
+export function isScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal', pxPerUnit = 1, durationMs?: number): boolean {
+	return analyzeScribble(pts, sensitivity, pxPerUnit, durationMs).isScribble;
 }

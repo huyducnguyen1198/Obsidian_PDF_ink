@@ -130,8 +130,9 @@ export class ScribblePad {
 
 	private finish(pts: number[]): void {
 		const level = this.host.sensitivity();
-		const analysis = analyzeScribble(pts, level);
-		const detected = Object.fromEntries(LEVELS.map((l) => [l, analyzeScribble(pts, l).isScribble])) as Record<ScribbleSensitivity, boolean>;
+		const durationMs = Math.round(performance.now() - this.startedAt);
+		const analysis = analyzeScribble(pts, level, 1, durationMs);
+		const detected = Object.fromEntries(LEVELS.map((l) => [l, analyzeScribble(pts, l, 1, durationMs).isScribble])) as Record<ScribbleSensitivity, boolean>;
 		this.strokes.push({ pts, ok: analysis.isScribble });
 		const row = this.results.createDiv({ cls: 'pdf-ink-pad-result' });
 		const wanted = this.mode === 'scribble';
@@ -152,6 +153,7 @@ export class ScribblePad {
 				`${analysis.legs} strokes ${analysis.axis} (need ${SCRIBBLE_LEVELS[level].legs}) · ` +
 				`turns alternate ${Math.round(analysis.alternation * 100)}% (need ${Math.round(SCRIBBLE_LEVELS[level].alternation * 100)}%) · ` +
 				`stroke length ${analysis.legLength} px (need ${SCRIBBLE_LEVELS[level].minLeg}) · ` +
+				`speed ${analysis.speed ?? '?'} px/ms (need ${SCRIBBLE_LEVELS[level].minSpeed}) · ` +
 				LEVELS.map((l) => `${LABELS[l]} ${detected[l] ? '✓' : '✗'}`).join('  '),
 		});
 		this.results.scrollTop = this.results.scrollHeight;
@@ -163,7 +165,7 @@ export class ScribblePad {
 			legs: analysis.legs,
 			alternation: analysis.alternation,
 			legLength: analysis.legLength,
-			durationMs: Math.round(performance.now() - this.startedAt),
+			durationMs,
 			pts: pts.map((v) => Math.round(v * 10) / 10),
 		});
 	}
