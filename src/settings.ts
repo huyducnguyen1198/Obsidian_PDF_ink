@@ -1,52 +1,12 @@
 import { App, PluginSettingTab, Setting } from 'obsidian';
-import { EditorSettings, GESTURES } from './editor/editor';
+import { GESTURES } from './editor/editor';
 import type PdfInkPlugin from './main';
 import type { PaperSize } from './notebook';
-import { clonePrefs, ToolPrefs } from './prefs';
+import { NewNoteMode } from './settings-data';
 import type { ScribbleSensitivity } from './shapes';
 
-export type NewNoteMode = 'tablet' | 'always' | 'never';
-
-export interface PdfInkSettings {
-	/** Open .pdf files with PDF Ink instead of Obsidian's viewer. */
-	openPdfsByDefault: boolean;
-	/** When Obsidian's "New note" makes a PDF notebook instead of a Markdown note. */
-	newNoteCreatesNotebook: NewNoteMode;
-	notebookSize: PaperSize;
-	/** Gestures, follow palette and title bar (also switchable from the toolbar). */
-	gestures: EditorSettings;
-	prefs: ToolPrefs;
-}
-
-export const DEFAULT_GESTURES: EditorSettings = {
-	twoFingerUndo: true,
-	fingerTapToggle: false,
-	holdPalette: true,
-	tripleTapEraser: true,
-	holdShapes: true,
-	scribbleErase: true,
-	scribbleSensitivity: 'normal',
-	followPalette: false,
-	followSide: 'left',
-	followDistance: 120,
-	followTop: 4,
-	followBottom: 96,
-	hideTitleBar: true,
-};
-
-export function loadSettings(raw: (Partial<PdfInkSettings> & { twoFingerUndo?: boolean }) | null | undefined): PdfInkSettings {
-	const gestures: EditorSettings = { ...DEFAULT_GESTURES, ...(raw?.gestures ?? {}) };
-	// v0.1 stored this one at the top level.
-	if (typeof raw?.twoFingerUndo === 'boolean' && raw.gestures?.twoFingerUndo === undefined) gestures.twoFingerUndo = raw.twoFingerUndo;
-	if (!['easy', 'normal', 'strict'].includes(gestures.scribbleSensitivity)) gestures.scribbleSensitivity = 'normal';
-	return {
-		openPdfsByDefault: raw?.openPdfsByDefault ?? true,
-		newNoteCreatesNotebook: raw?.newNoteCreatesNotebook === 'always' || raw?.newNoteCreatesNotebook === 'never' ? raw.newNoteCreatesNotebook : 'tablet',
-		notebookSize: raw?.notebookSize === 'Letter' ? 'Letter' : 'A4',
-		gestures,
-		prefs: clonePrefs(raw?.prefs),
-	};
-}
+export { DEFAULT_GESTURES, loadSettings } from './settings-data';
+export type { NewNoteMode, PdfInkSettings } from './settings-data';
 
 export class PdfInkSettingTab extends PluginSettingTab {
 	constructor(app: App, private readonly plugin: PdfInkPlugin) {
@@ -119,6 +79,19 @@ export class PdfInkSettingTab extends PluginSettingTab {
 					}),
 				);
 		}
+		new Setting(containerEl)
+			.setName('Taps for the eraser')
+			.setDesc('Tap this many times on one spot to erase with your next stroke. Double-tap is quicker; triple-tap is harder to trigger by accident.')
+			.addDropdown((d) =>
+				d
+					.addOption('2', 'Double-tap (2)')
+					.addOption('3', 'Triple-tap (3)')
+					.setValue(String(settings.gestures.eraserTapCount))
+					.onChange(async (value) => {
+						settings.gestures.eraserTapCount = value === '2' ? 2 : 3;
+						await save();
+					}),
+			);
 		new Setting(containerEl)
 			.setName('Scribble sensitivity')
 			.setDesc('Easy needs fewer back-and-forth strokes. Try it in the practice pad.')

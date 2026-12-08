@@ -395,6 +395,22 @@ try {
 	await settle();
 	check((await count()) === beforeTriple - 1, 'the next stroke erases');
 	check((await currentTool()) === 'pen', 'lifting the Pencil goes back to the pen');
+	// switch to double-tap in the ✋ menu
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	await page.locator('.pdf-ink-gesture-menu button[aria-label="2 taps for the eraser"]').click();
+	await page.keyboard.press('Escape');
+	check((await page.evaluate(() => window.__ink.settings.eraserTapCount)) === 2, 'the ✋ menu switches the eraser to double-tap');
+	await pencil(0, line(380, 380, 460, 380));
+	await settle();
+	const beforeDouble = await count();
+	for (let k = 0; k < 2; k++) await pencil(0, [[420 + k * 0.6, 410, 0.5]]);
+	await page.waitForTimeout(100);
+	check((await currentTool()) === 'eraser', 'with double-tap set, two taps switch to the eraser');
+	await pencil(0, line(420, 368, 420, 392, 6));
+	await settle();
+	check((await count()) === beforeDouble - 1 && (await currentTool()) === 'pen', 'erase one stroke, lift, back to the pen');
+	await page.evaluate(() => (window.__ink.settings.eraserTapCount = 3));
+
 	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
 	const cursive = Array.from({ length: 120 }, (_, j) => {
 		const t = (j / 120) * Math.PI * 2 * 6;

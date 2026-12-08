@@ -566,3 +566,12 @@ describe('fountain pen', () => {
 		expect(ball.length).toBeGreaterThan(0);
 	});
 });
+
+describe('settings', () => {
+	it('defaults the eraser to triple-tap and accepts double-tap', async () => {
+		const { loadSettings } = await import('../src/settings-data');
+		expect(loadSettings(undefined).gestures.eraserTapCount).toBe(3);
+		expect(loadSettings({ gestures: { eraserTapCount: 2 } } as never).gestures.eraserTapCount).toBe(2);
+		expect(loadSettings({ gestures: { eraserTapCount: 7 } } as never).gestures.eraserTapCount).toBe(3);
+	});
+});

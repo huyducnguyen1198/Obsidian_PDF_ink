@@ -21,7 +21,7 @@ other devices along with the rest of your vault.
 - 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
 - ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools (tuned on real iPad handwriting so normal writing isn't mistaken for a scribble)
-- 👆 **Triple-tap → eraser:** tap the Pencil three times on one spot, erase, lift, and you're back to your pen
+- 👆 **Tap → eraser:** tap the Pencil three times (or twice; your choice) on one spot, erase, lift, and you're back to your pen
 - 📐 **Hold to snap shapes:** pause at the end of a line, circle, box or triangle and it straightens out
 - ➰ **Lasso:** circle strokes to move, resize, recolour, duplicate or delete them
 - 🔴 **Laser pointer** for presenting (never saved)
@@ -84,7 +84,7 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 |---|---|
 | Write / scroll | Apple Pencil writes, one finger scrolls |
 | Switch tools fast | **Hold the Pencil still** on the page → tool palette at the tip |
-| Erase one thing quickly | **Tap the Pencil 3× on one spot** → the next stroke erases → lift → back to your pen |
+| Erase one thing quickly | **Tap the Pencil 3× on one spot** → the next stroke erases → lift → back to your pen. Prefer 2 taps? ✋ → *Taps for the eraser* → **Double-tap** |
 | Erase without switching | **Scribble** back and forth over it with the pen. Too hard or too easy? ✋ → Scribble sensitivity, or ⋯ → **Practise scribble to erase** |
 | Keep tools near your hand | **↕** on the toolbar → follow palette. Its ⚙ sets the side, when it starts moving and how high/low it goes |
 | Very thin (or thick) lines | Drag the width slider next to the size dots |

@@ -26,8 +26,10 @@ export interface EditorSettings {
 	fingerTapToggle: boolean;
 	/** Hold the Pencil still where it touched down to open the tool palette. */
 	holdPalette: boolean;
-	/** Tap the Pencil three times on one spot: the next stroke erases, then back to the pen. */
+	/** Tap the Pencil 2 or 3 times on one spot: the next stroke erases, then back to the pen. */
 	tripleTapEraser: boolean;
+	/** How many taps switch to the eraser (2 or 3). */
+	eraserTapCount: 2 | 3;
 	/** Hold the Pencil still at the end of a stroke to snap it to a shape. */
 	holdShapes: boolean;
 	/** Scribble back and forth over ink with the pen to erase it. */
@@ -49,7 +51,7 @@ type BooleanSetting = { [K in keyof EditorSettings]: EditorSettings[K] extends b
 
 export const GESTURES: { key: BooleanSetting; label: string; desc: string }[] = [
 	{ key: 'holdPalette', label: 'Hold Pencil → tool palette', desc: 'Hold the Pencil still on the page for half a second.' },
-	{ key: 'tripleTapEraser', label: 'Triple-tap → eraser', desc: 'Tap three times on one spot: the next stroke erases, then you are back to your pen.' },
+	{ key: 'tripleTapEraser', label: 'Taps → eraser', desc: 'Tap 2 or 3 times on one spot (choose below): the next stroke erases, then you are back to your pen.' },
 	{ key: 'scribbleErase', label: 'Scribble to erase', desc: 'Scribble back and forth over writing with the pen.' },
 	{ key: 'holdShapes', label: 'Hold to snap shapes', desc: 'Pause at the end of a line, circle or box to straighten it.' },
 	{ key: 'twoFingerUndo', label: 'Two-finger tap → undo', desc: 'Three-finger tap redoes.' },
@@ -623,6 +625,18 @@ export class PdfInkEditor {
 				this.host.saveSettings();
 			});
 		}
+		pop.el.createDiv({ cls: 'pdf-ink-menu-title pdf-ink-menu-spaced', text: 'Taps for the eraser' });
+		const taps = pop.el.createDiv({ cls: 'pdf-ink-menu-row' });
+		for (const n of [2, 3] as const) {
+			const b = taps.createEl('button', { cls: 'pdf-ink-chip', text: n === 2 ? 'Double-tap' : 'Triple-tap', attr: { type: 'button', 'aria-label': `${n} taps for the eraser` } });
+			b.toggleClass('is-active', settings.eraserTapCount === n);
+			b.addEventListener('click', () => {
+				settings.eraserTapCount = n;
+				for (const c of Array.from(taps.children)) c.toggleClass('is-active', c === b);
+				this.host.saveSettings();
+			});
+		}
+
 		pop.el.createDiv({ cls: 'pdf-ink-menu-title pdf-ink-menu-spaced', text: 'Scribble sensitivity' });
 		const levels = pop.el.createDiv({ cls: 'pdf-ink-menu-row' });
 		for (const [value, label] of [['easy', 'Easy'], ['normal', 'Normal'], ['strict', 'Strict']] as const) {
@@ -812,7 +826,7 @@ export class PdfInkEditor {
 		}
 		this.pendingTaps.push(tap);
 		window.clearTimeout(this.tapFlushTimer);
-		if (this.pendingTaps.length >= 3) {
+		if (this.pendingTaps.length >= (this.host.settings.eraserTapCount === 2 ? 2 : 3)) {
 			this.pendingTaps = [];
 			this.startTemporaryEraser();
 		} else {
