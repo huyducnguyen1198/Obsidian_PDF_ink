@@ -7,8 +7,8 @@ export const TOOL_IDS: ToolId[] = ['pen', 'highlighter', 'eraser', 'lasso', 'las
 
 export interface ToolStyle {
 	color: string;
-	/** Index into the tool's width presets. */
-	size: number;
+	/** Stroke width in PDF points. */
+	width: number;
 }
 
 /** Last-used tool state; persisted in the plugin's data.json. */
@@ -30,11 +30,33 @@ export const PALETTES: Record<InkTool, string[]> = {
 	highlighter: ['#ffe66d', '#9bea8f', '#ffa8d2', '#9ad7ff'],
 };
 
-/** Stroke widths in PDF points (1 pt = 1/72 inch). */
+/** Quick width presets in PDF points (1 pt = 1/72 inch). */
 export const WIDTHS: Record<InkTool, number[]> = {
-	pen: [1.0, 1.6, 2.6],
+	pen: [0.6, 1.2, 2.2],
 	highlighter: [8, 13, 20],
 };
+
+/** Range of the width slider, in PDF points. */
+export const WIDTH_RANGE: Record<InkTool, [number, number]> = {
+	pen: [0.1, 8],
+	highlighter: [2, 40],
+};
+
+/** Slider position (0..1000) ↔ width: logarithmic, so thin widths get fine control. */
+export function widthFromSlider(tool: InkTool, v: number): number {
+	const [lo, hi] = WIDTH_RANGE[tool];
+	const w = lo * Math.pow(hi / lo, Math.min(1000, Math.max(0, v)) / 1000);
+	return w < 1 ? Math.round(w * 100) / 100 : Math.round(w * 10) / 10;
+}
+
+export function sliderFromWidth(tool: InkTool, w: number): number {
+	const [lo, hi] = WIDTH_RANGE[tool];
+	return Math.round((Math.log(Math.min(hi, Math.max(lo, w)) / lo) / Math.log(hi / lo)) * 1000);
+}
+
+export function formatWidth(w: number): string {
+	return w < 1 ? w.toFixed(2).replace(/0$/, '') : w.toFixed(1).replace(/\.0$/, '');
+}
 
 export const TOOL_INFO: Record<ToolId, { icon: string; label: string }> = {
 	pen: { icon: 'pen-line', label: 'Pen' },
@@ -48,8 +70,8 @@ export const TOOL_INFO: Record<ToolId, { icon: string; label: string }> = {
 export const DEFAULT_PREFS: ToolPrefs = {
 	tool: 'pen',
 	prevTool: 'pen',
-	pen: { color: PALETTES.pen[0], size: 1 },
-	highlighter: { color: PALETTES.highlighter[0], size: 1 },
+	pen: { color: PALETTES.pen[0], width: WIDTHS.pen[1] },
+	highlighter: { color: PALETTES.highlighter[0], width: WIDTHS.highlighter[1] },
 	customColor: { pen: '#7b3fe4', highlighter: '#ffb86b' },
 	eraserMode: 'stroke',
 	template: 'lined',
@@ -59,14 +81,25 @@ export function isInkTool(tool: ToolId): tool is InkTool {
 	return tool === 'pen' || tool === 'highlighter';
 }
 
+/** Reads saved prefs, upgrading older formats (v0.1/v0.2 stored a size index). */
 export function clonePrefs(p: Partial<ToolPrefs> | undefined): ToolPrefs {
 	const d = DEFAULT_PREFS;
 	const tool = (id: unknown): ToolId => (TOOL_IDS.includes(id as ToolId) ? (id as ToolId) : 'pen');
+	const style = (t: InkTool): ToolStyle => {
+		const raw = (p?.[t] ?? {}) as Partial<ToolStyle> & { size?: number };
+		const [lo, hi] = WIDTH_RANGE[t];
+		let width = typeof raw.width === 'number' && raw.width > 0 ? raw.width : d[t].width;
+		if (typeof raw.width !== 'number' && typeof raw.size === 'number') {
+			// v0.2 presets were pen [1.0, 1.6, 2.6] / highlighter [8, 13, 20].
+			width = (t === 'pen' ? [1.0, 1.6, 2.6] : [8, 13, 20])[raw.size] ?? width;
+		}
+		return { color: typeof raw.color === 'string' ? raw.color : d[t].color, width: Math.min(hi, Math.max(lo, width)) };
+	};
 	return {
 		tool: tool(p?.tool),
 		prevTool: tool(p?.prevTool),
-		pen: { ...d.pen, ...(p?.pen ?? {}) },
-		highlighter: { ...d.highlighter, ...(p?.highlighter ?? {}) },
+		pen: style('pen'),
+		highlighter: style('highlighter'),
 		customColor: { ...d.customColor, ...(p?.customColor ?? {}) },
 		eraserMode: p?.eraserMode === 'partial' ? 'partial' : 'stroke',
 		template: p?.template && ['blank', 'lined', 'grid', 'dotted'].includes(p.template) ? p.template : d.template,

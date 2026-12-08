@@ -145,49 +145,87 @@ export function recognizeShape(pts: readonly number[]): Shape | null {
 	return null;
 }
 
-/**
- * Scribble-to-erase detection: a back-and-forth zigzag (≥ 5 big left/right
- * swings) whose turns alternate direction. Handwriting ("mmm", cursive) has
- * small swings, and circling something winds one way, so neither counts.
- */
-export function isScribble(pts: readonly number[]): boolean {
-	const raw = toPoints(pts);
-	if (raw.length < 10) return false;
-	const box = bounds(raw);
-	if (box.w < 10) return false;
-	if (pathLength(raw) < 4 * box.w) return false;
+export type ScribbleSensitivity = 'easy' | 'normal' | 'strict';
 
-	// Resample to an even spacing so turning angles aren't dominated by jitter.
-	const step = Math.max(1.5, Math.hypot(box.w, box.h) / 60);
-	const points: P[] = [raw[0]];
-	for (const p of raw) if (dist(p, points[points.length - 1]) >= step) points.push(p);
-	if (points.length < 8) return false;
+export const SCRIBBLE_LEVELS: Record<ScribbleSensitivity, { legs: number; swing: number; alternation: number }> = {
+	easy: { legs: 4, swing: 0.3, alternation: 0.45 },
+	normal: { legs: 5, swing: 0.35, alternation: 0.55 },
+	strict: { legs: 6, swing: 0.45, alternation: 0.6 },
+};
 
-	// Big horizontal swings between x turning points (with hysteresis).
-	const hyst = Math.max(2, box.w * 0.1);
-	const turns: number[] = [points[0][0]];
+export interface ScribbleAnalysis {
+	isScribble: boolean;
+	/** Back-and-forth runs along the scribble's main direction. */
+	legs: number;
+	legsNeeded: number;
+	axis: 'sideways' | 'up and down';
+	/** 1 = turns alternate perfectly (zigzag), 0 = keeps turning one way (loops). */
+	alternation: number;
+	alternationNeeded: number;
+	/** Short, human-readable verdict. */
+	reason: string;
+}
+
+/** Counts back-and-forth runs along one axis that span at least `swing` of its extent. */
+function countLegs(values: number[], extent: number, swing: number): number {
+	if (extent < 6) return 0;
+	const hyst = Math.max(1.5, extent * 0.12);
+	const turns: number[] = [values[0]];
 	let dir = 0;
-	let ext = points[0][0];
-	for (const [x] of points) {
+	let ext = values[0];
+	for (const v of values) {
 		if (dir === 0) {
-			if (Math.abs(x - ext) > hyst) {
-				dir = Math.sign(x - ext);
-				ext = x;
+			if (Math.abs(v - ext) > hyst) {
+				dir = Math.sign(v - ext);
+				ext = v;
 			}
-		} else if ((x - ext) * dir > 0) {
-			ext = x;
-		} else if (Math.abs(x - ext) > hyst) {
+		} else if ((v - ext) * dir > 0) {
+			ext = v;
+		} else if (Math.abs(v - ext) > hyst) {
 			turns.push(ext);
 			dir = -dir;
-			ext = x;
+			ext = v;
 		}
 	}
 	turns.push(ext);
-	let bigSwings = 0;
-	for (let i = 1; i < turns.length; i++) if (Math.abs(turns[i] - turns[i - 1]) >= 0.45 * box.w) bigSwings++;
-	if (bigSwings < 5) return false;
+	let legs = 0;
+	for (let i = 1; i < turns.length; i++) if (Math.abs(turns[i] - turns[i - 1]) >= swing * extent) legs++;
+	return legs;
+}
 
-	// Zigzags turn left, right, left…; loops keep turning the same way.
+/**
+ * Scribble-to-erase detection: a zigzag going back and forth (sideways or up
+ * and down) whose turns alternate left/right. Circling something keeps turning
+ * one way, so it doesn't count. (In the editor a scribble must also cover
+ * existing ink before anything is erased.)
+ */
+export function analyzeScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal'): ScribbleAnalysis {
+	const level = SCRIBBLE_LEVELS[sensitivity];
+	const base = { legsNeeded: level.legs, alternationNeeded: level.alternation };
+	const raw = toPoints(pts);
+	const fail = (reason: string, legs = 0, axis: ScribbleAnalysis['axis'] = 'sideways', alternation = 0): ScribbleAnalysis => ({
+		...base,
+		isScribble: false,
+		legs,
+		axis,
+		alternation,
+		reason,
+	});
+	if (raw.length < 6) return fail('Too short to be a scribble');
+	const box = bounds(raw);
+	if (Math.max(box.w, box.h) < 8) return fail('Too small to be a scribble');
+
+	// Resample to an even spacing so jitter doesn't dominate the turning angles.
+	const step = Math.max(1, Math.hypot(box.w, box.h) / 80);
+	const points: P[] = [raw[0]];
+	for (const p of raw) if (dist(p, points[points.length - 1]) >= step) points.push(p);
+	if (points.length < 6) return fail('Too short to be a scribble');
+
+	const sideways = countLegs(points.map((p) => p[0]), box.w, level.swing);
+	const vertical = countLegs(points.map((p) => p[1]), box.h, level.swing);
+	const axis: ScribbleAnalysis['axis'] = sideways >= vertical ? 'sideways' : 'up and down';
+	const legs = Math.max(sideways, vertical);
+
 	let net = 0;
 	let total = 0;
 	for (let i = 2; i < points.length; i++) {
@@ -199,5 +237,13 @@ export function isScribble(pts: readonly number[]): boolean {
 		net += d;
 		total += Math.abs(d);
 	}
-	return total > 3 * Math.PI && Math.abs(net) / total < 0.4;
+	const alternation = total > 0 ? Math.round((1 - Math.abs(net) / total) * 100) / 100 : 0;
+
+	if (legs < level.legs) return fail(`Only ${legs} back-and-forth stroke${legs === 1 ? '' : 's'} (need ${level.legs})`, legs, axis, alternation);
+	if (alternation < level.alternation) return fail('Turns one way like a circle, not back and forth', legs, axis, alternation);
+	return { ...base, isScribble: true, legs, axis, alternation, reason: `Scribble: ${legs} strokes ${axis}` };
+}
+
+export function isScribble(pts: readonly number[], sensitivity: ScribbleSensitivity = 'normal'): boolean {
+	return analyzeScribble(pts, sensitivity).isScribble;
 }

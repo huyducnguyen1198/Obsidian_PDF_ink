@@ -1,6 +1,5 @@
-import { eraserHitsStroke } from '../../geometry';
+import { eraserHitsStroke, strokeBounds } from '../../geometry';
 import { InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
-import { WIDTHS } from '../../prefs';
 import { drawStroke } from '../../render';
 import { isScribble, recognizeShape, straightLine } from '../../shapes';
 import type { EditorContext, LiveDraw, PagePoint, PageSlot, ToolHandler } from '../types';
@@ -26,7 +25,7 @@ export class InkHandler implements ToolHandler {
 			slot: p.slot,
 			tool: this.tool,
 			color: style.color,
-			width: WIDTHS[this.tool][style.size] ?? WIDTHS[this.tool][1],
+			width: style.width,
 			pts: [p.x, p.y, p.pressure],
 		};
 		this.ctx.requestLive();
@@ -79,13 +78,38 @@ export class InkHandler implements ToolHandler {
 		this.ctx.requestLive();
 	}
 
-	/** A zigzag scribbled over ink erases the strokes it covers instead of drawing. */
+	/**
+	 * A zigzag scribbled over ink erases the strokes it covers instead of drawing.
+	 * A stroke only goes if the scribble touches it AND covers most of it, so
+	 * scribbling near the end of a long line leaves the line alone.
+	 */
 	private scribbleErase(live: LiveStroke): boolean {
-		if (!isScribble(live.pts)) return false;
+		if (!isScribble(live.pts, this.ctx.scribbleSensitivity)) return false;
 		const reach = Math.max(live.width, 2);
 		const p = live.pts;
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (let i = 0; i < p.length; i += 3) {
+			minX = Math.min(minX, p[i]);
+			maxX = Math.max(maxX, p[i]);
+			minY = Math.min(minY, p[i + 1]);
+			maxY = Math.max(maxY, p[i + 1]);
+		}
+		const pad = reach * 2;
+		const covered = (s: InkStroke) => {
+			const b = strokeBounds(s);
+			if (b.minX >= minX - pad && b.maxX <= maxX + pad && b.minY >= minY - pad && b.maxY <= maxY + pad) return true;
+			let inside = 0;
+			for (let i = 0; i < s.pts.length; i += 3) {
+				if (s.pts[i] >= minX - pad && s.pts[i] <= maxX + pad && s.pts[i + 1] >= minY - pad && s.pts[i + 1] <= maxY + pad) inside++;
+			}
+			return inside >= (s.pts.length / 3) * 0.5;
+		};
 		const hits: RemovedStroke[] = [];
 		this.ctx.doc.strokesOn(live.slot.key).forEach((s, index) => {
+			if (!covered(s)) return;
 			for (let i = 0; i + 5 < p.length; i += 3) {
 				if (eraserHitsStroke(s, p[i], p[i + 1], p[i + 3], p[i + 4], reach)) {
 					hits.push({ page: live.slot.key, index, stroke: s });

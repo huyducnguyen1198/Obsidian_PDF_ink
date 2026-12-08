@@ -49,8 +49,14 @@ export class PdfInkView extends FileView {
 		return extension.toLowerCase() === 'pdf';
 	}
 
+	/** Hides Obsidian's title bar above this tab when the setting is on. */
+	applyTitleBar(): void {
+		this.containerEl.toggleClass('pdf-ink-no-title', this.plugin.settings.gestures.hideTitleBar);
+	}
+
 	async onOpen(): Promise<void> {
 		this.contentEl.addClass('pdf-ink-view-content');
+		this.applyTitleBar();
 		this.addAction('book-open', 'Open in Obsidian PDF viewer', () => {
 			if (this.file) void this.plugin.openWithBuiltin(this.file, this.leaf);
 		});
@@ -93,6 +99,12 @@ export class PdfInkView extends FileView {
 				isIOS: Platform.isIosApp,
 				onPageChange: () => this.app.workspace.requestSaveLayout(),
 				openUrl: (url) => window.open(url, '_blank'),
+				setTitleBarHidden: () => this.plugin.applyTitleBarSetting(),
+				openScribblePad: () => this.plugin.openScribblePad(),
+				moreActions: () => [
+					{ icon: 'book-open', label: 'Open in Obsidian PDF viewer', run: () => this.file && void this.plugin.openWithBuiltin(this.file, this.leaf) },
+					{ icon: 'file-output', label: 'Export annotated PDF', run: () => void this.exportAnnotated() },
+				],
 			});
 			this.editor = editor;
 			await editor.open(data, Math.max(0, (this.pendingPage ?? 1) - 1));

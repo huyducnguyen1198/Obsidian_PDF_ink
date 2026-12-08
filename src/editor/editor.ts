@@ -2,11 +2,13 @@ import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
 import { Change, ChangeEffect, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
-import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs, WIDTHS } from '../prefs';
+import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
 import { InkStore, TextStorage } from '../store';
 import { drawTemplate, TEMPLATE_LABELS } from '../templates';
+import type { ScribbleSensitivity } from '../shapes';
 import { IconFn, Popover, StyleControls, ToolButtons } from './controls';
+import { FollowPalette } from './follow-palette';
 import { OutlineItem, Sidebar } from './sidebar';
 import { isSafeUrl, loadLinks, removeTextLayer, renderTextLayer, resolveDest, textLayerSupported } from './text';
 import { Toolbar } from './toolbar';
@@ -28,9 +30,22 @@ export interface EditorSettings {
 	holdShapes: boolean;
 	/** Scribble back and forth over ink with the pen to erase it. */
 	scribbleErase: boolean;
+	scribbleSensitivity: ScribbleSensitivity;
+	/** Floating tool strip that moves with the pen. */
+	followPalette: boolean;
+	followSide: 'left' | 'right';
+	/** Start moving when the pen is more than this many px away. */
+	followDistance: number;
+	/** Stay between these heights (% of the page area). */
+	followTop: number;
+	followBottom: number;
+	/** Hide Obsidian's title bar (file path, ← →) above PDF Ink. */
+	hideTitleBar: boolean;
 }
 
-export const GESTURES: { key: keyof EditorSettings; label: string; desc: string }[] = [
+type BooleanSetting = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings];
+
+export const GESTURES: { key: BooleanSetting; label: string; desc: string }[] = [
 	{ key: 'holdPalette', label: 'Hold Pencil → tool palette', desc: 'Hold the Pencil still on the page for half a second.' },
 	{ key: 'scribbleErase', label: 'Scribble to erase', desc: 'Scribble back and forth over writing with the pen.' },
 	{ key: 'holdShapes', label: 'Hold to snap shapes', desc: 'Pause at the end of a line, circle or box to straighten it.' },
@@ -56,6 +71,11 @@ export interface EditorHost {
 	/** Called when the visible page changes (to persist the reading position). */
 	onPageChange?(page: number): void;
 	openUrl(url: string): void;
+	/** Show or hide Obsidian's title bar above the editor. */
+	setTitleBarHidden?(hidden: boolean): void;
+	/** Extra entries for the ⋯ menu (e.g. open in Obsidian's viewer, export). */
+	moreActions?(): { icon: string; label: string; run: () => void }[];
+	openScribblePad?(): void;
 }
 
 interface ActiveInput {
@@ -118,6 +138,8 @@ export class PdfInkEditor {
 	private readonly toastEl: HTMLDivElement;
 	private readonly toolbar: Toolbar;
 	private readonly sidebar: Sidebar;
+	private readonly follow: FollowPalette;
+	private readonly addPageTile: HTMLDivElement;
 
 	private readonly doc = new InkDocument();
 	private readonly history = new History();
@@ -164,7 +186,7 @@ export class PdfInkEditor {
 		this.toolbar = new Toolbar(this.root, host.icon, {
 			setTool: (t) => this.setTool(t),
 			setColor: (c) => this.setStyle({ color: c }),
-			setSize: (i) => this.setStyle({ size: i }),
+			setWidth: (w) => this.setStyle({ width: w }),
 			setEraserMode: (m) => this.setEraserMode(m),
 			undo: () => this.undo(),
 			redo: () => this.redo(),
@@ -174,6 +196,8 @@ export class PdfInkEditor {
 			toggleSidebar: () => this.toggleSidebar(),
 			openPageMenu: (anchor) => this.openPageMenu(anchor),
 			openGestureMenu: (anchor) => this.openGestureMenu(anchor),
+			toggleFollow: () => this.toggleFollow(),
+			openMoreMenu: (anchor) => this.openMoreMenu(anchor),
 			highlightSelection: () => this.highlightSelection(),
 			copySelection: () => void this.copySelection(),
 		});
@@ -196,6 +220,27 @@ export class PdfInkEditor {
 			outline: () => this.outline(),
 			goToDest: (item) => void this.goToOutlineItem(item),
 		});
+		this.follow = new FollowPalette(
+			this.stage,
+			host.icon,
+			{
+				setTool: (t) => this.setTool(t),
+				setColor: (c) => this.setStyle({ color: c }),
+				undo: () => this.undo(),
+				redo: () => this.redo(),
+				openSettings: (anchor) => this.openFollowSettings(anchor),
+			},
+			() => ({ side: host.settings.followSide, distance: host.settings.followDistance, top: host.settings.followTop, bottom: host.settings.followBottom }),
+		);
+		this.addPageTile = document.createElement('div');
+		this.addPageTile.className = 'pdf-ink-add-page';
+		this.addPageTile.setAttribute('role', 'button');
+		this.addPageTile.setAttribute('aria-label', 'Add a page at the end');
+		this.addPageTile.createSpan({ text: '＋  Add page' });
+		this.addPageTile.addEventListener('click', () => {
+			const last = this.slots[this.slots.length - 1];
+			if (last) this.insertPageAfter(last.key, this.prefs.template);
+		});
 
 		const settings = host.settings;
 		const ctx: EditorContext = {
@@ -207,6 +252,9 @@ export class PdfInkEditor {
 			},
 			get scribbleErase() {
 				return settings.scribbleErase;
+			},
+			get scribbleSensitivity() {
+				return settings.scribbleSensitivity;
 			},
 			scaleOf: (slot) => this.scaleOf(slot),
 			slotByKey: (key) => this.slotMap.get(key),
@@ -268,6 +316,7 @@ export class PdfInkEditor {
 		this.resizeLive();
 		if (initialPage > 0) this.goToPage(initialPage);
 		this.updateIndicator();
+		this.follow.setVisible(this.host.settings.followPalette);
 		this.refreshToolbar();
 		void this.scanPageSizes();
 	}
@@ -377,6 +426,7 @@ export class PdfInkEditor {
 			if (!slot) {
 				slot = this.makeSlot(entry);
 				this.sizeSlotEl(slot);
+				this.addPageTile.style.width = `${Math.round(this.zoom * this.refWidth)}px`;
 				this.observer?.observe(slot.el);
 			}
 			slot.entry = entry;
@@ -392,6 +442,7 @@ export class PdfInkEditor {
 		const children = this.pagesEl.children;
 		const same = children.length === next.length && next.every((s, i) => children[i] === s.el);
 		if (!same) for (const s of next) this.pagesEl.appendChild(s.el);
+		if (this.pagesEl.lastElementChild !== this.addPageTile) this.pagesEl.appendChild(this.addPageTile);
 		this.slots = next;
 		this.slotMap = map;
 		if (anchor) this.restoreAnchor(anchor);
@@ -433,7 +484,15 @@ export class PdfInkEditor {
 
 	insertPage(where: 'after' | 'before', template: PageTemplate): void {
 		const slot = this.currentSlot();
-		if (!slot) return;
+		if (slot) this.insertPageAt(slot, where, template);
+	}
+
+	private insertPageAfter(key: string, template: PageTemplate): void {
+		const slot = this.slotMap.get(key);
+		if (slot) this.insertPageAt(slot, 'after', template);
+	}
+
+	private insertPageAt(slot: PageSlot, where: 'after' | 'before', template: PageTemplate): void {
 		const at = insertionPoint(this.slots.map((s) => s.entry), slot.key, where);
 		const page: InsertedPage = { id: newId(), after: at.after, pos: at.pos, template, w: round2(slot.w), h: round2(slot.h), t: Date.now() };
 		this.prefs.template = template;
@@ -524,6 +583,24 @@ export class PdfInkEditor {
 				this.host.saveSettings();
 			});
 		}
+		pop.el.createDiv({ cls: 'pdf-ink-menu-title pdf-ink-menu-spaced', text: 'Scribble sensitivity' });
+		const levels = pop.el.createDiv({ cls: 'pdf-ink-menu-row' });
+		for (const [value, label] of [['easy', 'Easy'], ['normal', 'Normal'], ['strict', 'Strict']] as const) {
+			const b = levels.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button', 'aria-label': `Scribble sensitivity ${label}` } });
+			b.toggleClass('is-active', settings.scribbleSensitivity === value);
+			b.addEventListener('click', () => {
+				settings.scribbleSensitivity = value;
+				for (const c of Array.from(levels.children)) c.toggleClass('is-active', c === b);
+				this.host.saveSettings();
+			});
+		}
+		if (this.host.openScribblePad) {
+			const practice = levels.createEl('button', { cls: 'pdf-ink-chip', text: 'Practise…', attr: { type: 'button' } });
+			practice.addEventListener('click', () => {
+				pop.close();
+				this.host.openScribblePad?.();
+			});
+		}
 		pop.el.createDiv({ cls: 'pdf-ink-menu-note', text: 'Tip: tap the eraser, lasso or laser again to go back to your pen.' });
 		this.placeUnder(pop, anchor);
 	}
@@ -578,7 +655,7 @@ export class PdfInkEditor {
 		this.toast(TOOL_INFO[this.prefs.tool].label.split(':')[0]);
 	}
 
-	private setStyle(change: { color?: string; size?: number }): void {
+	private setStyle(change: { color?: string; width?: number }): void {
 		const tool = this.prefs.tool;
 		if (!isInkTool(tool)) return;
 		const style = this.prefs[tool];
@@ -586,7 +663,7 @@ export class PdfInkEditor {
 			style.color = change.color;
 			if (!ALL_PALETTE_COLORS.includes(change.color.toLowerCase())) this.prefs.customColor[tool] = change.color;
 		}
-		if (change.size !== undefined) style.size = change.size;
+		if (change.width !== undefined) style.width = change.width;
 		this.prefsChanged();
 	}
 
@@ -653,8 +730,90 @@ export class PdfInkEditor {
 	}
 
 	private refreshToolbar(): void {
-		this.toolbar.update(this.prefs, this.history.canUndo, this.history.canRedo, this.sidebar?.isOpen ?? false);
+		this.toolbar.update(this.prefs, this.history.canUndo, this.history.canRedo, this.sidebar?.isOpen ?? false, this.host.settings.followPalette);
+		this.follow?.update(this.prefs, this.history.canUndo, this.history.canRedo);
 		this.root.dataset.tool = this.prefs.tool;
+	}
+
+	private toggleFollow(): void {
+		const on = !this.host.settings.followPalette;
+		this.host.settings.followPalette = on;
+		this.host.saveSettings();
+		this.follow.setVisible(on);
+		this.refreshToolbar();
+		this.toast(on ? 'Follow palette on: it moves with your pen' : 'Follow palette off');
+	}
+
+	private openFollowSettings(anchor: HTMLElement): void {
+		if (this.menu?.el.hasClass('pdf-ink-follow-menu')) {
+			this.menu.close();
+			return;
+		}
+		const pop = this.newMenu('pdf-ink-follow-menu');
+		const settings = this.host.settings;
+		const changed = () => {
+			this.host.saveSettings();
+			this.follow.layout();
+		};
+		pop.el.createDiv({ cls: 'pdf-ink-menu-title', text: 'Follow palette' });
+		const side = pop.el.createDiv({ cls: 'pdf-ink-menu-row' });
+		for (const [value, label] of [['left', 'Left edge'], ['right', 'Right edge']] as const) {
+			const b = side.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button' } });
+			b.toggleClass('is-active', settings.followSide === value);
+			b.addEventListener('click', () => {
+				settings.followSide = value;
+				for (const c of Array.from(side.children)) c.toggleClass('is-active', c === b);
+				changed();
+			});
+		}
+		const slider = (label: (v: number) => string, key: 'followDistance' | 'followTop' | 'followBottom', min: number, max: number) => {
+			const row = pop.el.createDiv({ cls: 'pdf-ink-slider-row' });
+			const text = row.createDiv({ cls: 'pdf-ink-switch-label' });
+			const input = row.createEl('input', { attr: { type: 'range', min: String(min), max: String(max), step: '1', 'aria-label': key } });
+			input.value = String(settings[key]);
+			text.setText(label(settings[key]));
+			input.addEventListener('input', () => {
+				settings[key] = Number(input.value);
+				text.setText(label(settings[key]));
+				changed();
+			});
+		};
+		slider((v) => `Starts moving when your pen is more than ${v} px away`, 'followDistance', 20, 400);
+		slider((v) => `Highest it goes: ${v}% from the top`, 'followTop', 0, 60);
+		slider((v) => `Lowest it goes: ${v}% from the top`, 'followBottom', 40, 100);
+		this.placeUnder(pop, anchor);
+	}
+
+	private openMoreMenu(anchor: HTMLElement): void {
+		if (this.menu?.el.hasClass('pdf-ink-more-menu')) {
+			this.menu.close();
+			return;
+		}
+		const pop = this.newMenu('pdf-ink-more-menu');
+		const item = (icon: string, label: string, run: () => void) => {
+			const b = pop.el.createEl('button', { cls: 'pdf-ink-menu-item', attr: { type: 'button' } });
+			this.host.icon(b.createSpan({ cls: 'pdf-ink-menu-icon' }), icon);
+			b.createSpan({ text: label });
+			b.addEventListener('click', (e) => {
+				e.preventDefault();
+				pop.close();
+				run();
+			});
+		};
+		const settings = this.host.settings;
+		if (this.host.setTitleBarHidden) {
+			item(settings.hideTitleBar ? 'panel-top-open' : 'panel-top-close', settings.hideTitleBar ? 'Show title bar' : 'Hide title bar', () => {
+				settings.hideTitleBar = !settings.hideTitleBar;
+				this.host.setTitleBarHidden?.(settings.hideTitleBar);
+				this.host.saveSettings();
+			});
+		}
+		item('move-vertical', settings.followPalette ? 'Hide follow palette' : 'Show follow palette', () => this.toggleFollow());
+		if (this.host.openScribblePad) item('pencil-line', 'Practise scribble to erase…', () => this.host.openScribblePad?.());
+		for (const a of this.host.moreActions?.() ?? []) item(a.icon, a.label, a.run);
+		const a = anchor.getBoundingClientRect();
+		const r = this.root.getBoundingClientRect();
+		pop.placeAt(Math.min(a.left - r.left + a.width / 2, r.width - 140), a.bottom - r.top - 8, 'below');
 	}
 
 	private toggleSidebar(): void {
@@ -696,9 +855,9 @@ export class PdfInkEditor {
 				this.setStyle({ color: c });
 				update();
 			},
-			setSize: (i) => {
-				this.setStyle({ size: i });
-				pop.close();
+			setWidth: (w) => {
+				this.setStyle({ width: w });
+				update();
 			},
 			setEraserMode: (m) => {
 				this.setEraserMode(m);
@@ -763,6 +922,7 @@ export class PdfInkEditor {
 
 	private layout(): void {
 		for (const s of this.slots) this.sizeSlotEl(s);
+		this.addPageTile.style.width = `${Math.round(this.zoom * this.refWidth)}px`;
 	}
 
 	fitWidth(): void {
@@ -828,6 +988,7 @@ export class PdfInkEditor {
 
 	private onContainerResize(): void {
 		this.resizeLive();
+		this.follow.layout();
 		if (this.fitMode === 'width' && this.slots.length) this.setZoom(this.computeFitZoom());
 		this.handler?.viewChanged?.();
 	}
@@ -1456,6 +1617,7 @@ export class PdfInkEditor {
 		const a = this.active;
 		if (!a) {
 			// Hover preview (mouse, or Apple Pencil hover on supported iPads).
+			if (e.pointerType === 'pen' && e.buttons === 0) this.follow.penAt(e.clientY);
 			if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && e.buttons === 0) {
 				const pageEl = (e.target as Element | null)?.closest?.('.pdf-ink-page') as HTMLElement | null;
 				const slot = pageEl ? this.slotMap.get(pageEl.dataset.key ?? '') : undefined;
@@ -1555,6 +1717,7 @@ export class PdfInkEditor {
 		this.menu?.close();
 		this.hover = null;
 		const p = this.toPagePoint(slot, clientX, clientY, pressure);
+		this.follow.penAt(clientY);
 		this.active = { source, pointerType, id, handler, slot, last: p, lastX: clientX, lastY: clientY, anchorX: clientX, anchorY: clientY, travel: 0, holdTimer: 0 };
 		handler.begin(p);
 		this.armHold();
@@ -1569,6 +1732,7 @@ export class PdfInkEditor {
 		a.lastX = clientX;
 		a.lastY = clientY;
 		a.last = p;
+		this.follow.penAt(clientY);
 		if (Math.hypot(clientX - a.anchorX, clientY - a.anchorY) > HOLD_TOLERANCE_PX) {
 			a.anchorX = clientX;
 			a.anchorY = clientY;
@@ -1657,7 +1821,7 @@ export class PdfInkEditor {
 			const y = hover.clientY - stage.top;
 			if (isInkTool(tool)) {
 				const style = this.prefs[tool];
-				const r = Math.max(1.5, ((WIDTHS[tool][style.size] ?? 2) * this.scaleOf(hover.slot)) / 2);
+				const r = Math.max(1, (style.width * this.scaleOf(hover.slot)) / 2);
 				ctx.arc(x, y, r, 0, Math.PI * 2);
 				ctx.fillStyle = style.color;
 				ctx.globalAlpha = 0.55;

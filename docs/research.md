@@ -261,6 +261,11 @@ from a newer format version is never written.
   text selection with highlight and copy, links, annotated PDF export (pdf-lib), and
   per-gesture switches on the toolbar. Pencil double-tap and squeeze are replaced by
   stand-ins: hold-still palette, scribble to erase, and tapping a tool again to go back.
+- **v0.3 (done):** "New note" makes a PDF notebook on iPad (hooks Obsidian's
+  `file-explorer:new-file` command; "New Markdown note" stays available), follow palette
+  (tool strip tracking the pen's height, with move distance and top/bottom limits),
+  continuous stroke width (0.1–8 pt pen), scribble to erase in any direction with
+  sensitivity levels, a coverage rule and a practice pad, and a hidden title bar with a ⋯ menu.
 - **Next:** text boxes, images and stickers, ruler, ink in embeds, tiled rendering for
   sharp deep zoom.
 - **Research:** handwriting search through an opt-in OCR service.

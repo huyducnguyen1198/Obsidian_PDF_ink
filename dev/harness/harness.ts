@@ -4,7 +4,8 @@
  * Ink is kept in localStorage so it survives reloads.
  */
 import * as pdfjs from 'pdfjs-dist';
-import { PdfInkEditor } from '../../src/editor/editor';
+import { EditorSettings, PdfInkEditor } from '../../src/editor/editor';
+import { ScribblePad } from '../../src/editor/scribble-pad';
 import { clonePrefs } from '../../src/prefs';
 import type { TextStorage } from '../../src/store';
 
@@ -63,6 +64,7 @@ const ICONS: Record<string, string> = {
 	'pen-line': '✎', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
 	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔', lasso: '◌', zap: 'ϟ', 'text-cursor': 'I',
 	'panel-left': '▤', 'file-plus-2': '⊕', hand: '✋', copy: '⧉', 'trash-2': '🗑', check: '✓',
+	'move-vertical': '↕', 'more-horizontal': '⋯', 'settings-2': '⚙', 'pencil-line': '✎', 'panel-top-open': '▔', 'panel-top-close': '▔',
 };
 
 async function main() {
@@ -71,7 +73,22 @@ async function main() {
 	const params = new URLSearchParams(location.search);
 	const pdfName = params.get('pdf') ?? 'sample.pdf';
 	const data = await (await fetch(pdfName)).arrayBuffer();
-	const settings = { twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, holdShapes: true, scribbleErase: true };
+	const settings: EditorSettings = {
+		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, holdShapes: true, scribbleErase: true,
+		scribbleSensitivity: 'normal', followPalette: false, followSide: 'left', followDistance: 120, followTop: 4, followBottom: 96,
+		hideTitleBar: true,
+	};
+	const samples: unknown[] = [];
+	const openPad = () => {
+		const overlay = document.body.createDiv({ cls: 'pdf-ink-harness-overlay' });
+		const close = overlay.createEl('button', { text: 'Close', cls: 'pdf-ink-chip' });
+		close.addEventListener('click', () => overlay.remove());
+		new ScribblePad(overlay, {
+			sensitivity: () => settings.scribbleSensitivity,
+			setSensitivity: (s) => (settings.scribbleSensitivity = s),
+			saveSample: (sample) => samples.push(sample),
+		});
+	};
 	const editor = new PdfInkEditor(document.getElementById('app')!, {
 		pdfjs,
 		storage,
@@ -84,9 +101,11 @@ async function main() {
 		saveSettings: () => {},
 		isIOS: params.has('ios'),
 		openUrl: (url) => ((window as any).__openedUrls ??= []).push(url),
+		openScribblePad: openPad,
+		moreActions: () => [],
 	});
 	await editor.open(data, Number(params.get('page') ?? 0));
-	(window as any).__ink = { editor, storage, pdfName, settings, data: await (await fetch(pdfName)).arrayBuffer() };
+	(window as any).__ink = { editor, storage, pdfName, settings, samples, openPad, data: await (await fetch(pdfName)).arrayBuffer() };
 	document.body.dataset.ready = '1';
 }
 

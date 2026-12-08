@@ -10,6 +10,8 @@ export interface ToolbarActions extends StyleActions {
 	toggleSidebar(): void;
 	openPageMenu(anchor: HTMLElement): void;
 	openGestureMenu(anchor: HTMLElement): void;
+	toggleFollow(): void;
+	openMoreMenu(anchor: HTMLElement): void;
 	highlightSelection(): void;
 	copySelection(): void;
 }
@@ -25,6 +27,7 @@ export class Toolbar {
 	private undoBtn: HTMLButtonElement;
 	private redoBtn: HTMLButtonElement;
 	private sidebarBtn: HTMLButtonElement;
+	private followBtn: HTMLButtonElement;
 	private statusEl: HTMLSpanElement;
 
 	constructor(parent: HTMLElement, icon: IconFn, actions: ToolbarActions) {
@@ -56,6 +59,7 @@ export class Toolbar {
 		const addBtn: HTMLButtonElement = iconButton(add, icon, 'file-plus-2', 'Add or delete pages', () => actions.openPageMenu(addBtn));
 
 		const gestures: HTMLButtonElement = iconButton(add, icon, 'hand', 'Gestures: turn finger and Pencil gestures on or off', () => actions.openGestureMenu(gestures));
+		this.followBtn = iconButton(add, icon, 'move-vertical', 'Follow palette: a tool strip that moves with your pen', () => actions.toggleFollow());
 
 		const zoom = this.el.createDiv({ cls: 'pdf-ink-group' });
 		iconButton(zoom, icon, 'zoom-out', 'Zoom out', () => actions.zoomOut());
@@ -63,9 +67,11 @@ export class Toolbar {
 		iconButton(zoom, icon, 'zoom-in', 'Zoom in', () => actions.zoomIn());
 
 		this.statusEl = this.el.createSpan({ cls: 'pdf-ink-status' });
+		const more: HTMLButtonElement = iconButton(this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-more' }), icon, 'more-horizontal', 'More', () => actions.openMoreMenu(more));
 	}
 
-	update(prefs: ToolPrefs, canUndo: boolean, canRedo: boolean, sidebarOpen: boolean): void {
+	update(prefs: ToolPrefs, canUndo: boolean, canRedo: boolean, sidebarOpen: boolean, followOn: boolean): void {
+		this.followBtn.toggleClass('is-active', followOn);
 		this.tools.update(prefs.tool);
 		this.style.update(prefs);
 		this.textGroup.toggleClass('is-hidden', prefs.tool !== 'text');

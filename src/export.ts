@@ -102,7 +102,7 @@ function strokeOps(s: InkStroke): PDFOperator[] {
 	];
 }
 
-function templateOps(template: Parameters<typeof templateMarks>[0], w: number, h: number): PDFOperator[] {
+export function templateOps(template: Parameters<typeof templateMarks>[0], w: number, h: number): PDFOperator[] {
 	const m = templateMarks(template, w, h);
 	const [r, g, b] = rgb(m.color);
 	const ops: PDFOperator[] = [];

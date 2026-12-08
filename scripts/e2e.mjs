@@ -136,10 +136,10 @@ try {
 	await mouse(0, [[200, 185], [200, 230]]);
 	await settle();
 	check((await count()) === 2, 'eraser removed the stroke it touched');
-	await page.locator('button[aria-label="Undo"]').click();
+	await page.locator('.pdf-ink-toolbar button[aria-label="Undo"]').click();
 	await settle();
 	check((await count()) === 3, 'undo restores it');
-	await page.locator('button[aria-label="Redo"]').click();
+	await page.locator('.pdf-ink-toolbar button[aria-label="Redo"]').click();
 	await settle();
 	await fingerTap(0, 300, 600, 2);
 	await settle();
@@ -152,7 +152,7 @@ try {
 	check(!(await page.locator('.pdf-ink-gesture-menu input[aria-label^="One-finger"]').isChecked()), 'one-finger tap → eraser is off by default');
 	await undoSwitch.click();
 	await page.keyboard.press('Escape');
-	await page.locator('button[aria-label="Redo"]').click();
+	await page.locator('.pdf-ink-toolbar button[aria-label="Redo"]').click();
 	await settle();
 	await fingerTap(0, 300, 600, 2);
 	await page.waitForTimeout(300);
@@ -221,7 +221,7 @@ try {
 	await page.locator('.pdf-ink-selection-bar button[aria-label="Delete"]').click();
 	await settle();
 	check(!(await allStrokes()).some((s) => s.shape === 'rect'), 'Delete in the action bar removes the selection');
-	await page.locator('button[aria-label="Undo"]').click();
+	await page.locator('.pdf-ink-toolbar button[aria-label="Undo"]').click();
 	await settle();
 	check((await allStrokes()).some((s) => s.shape === 'rect'), 'undo brings it back');
 	await page.screenshot({ path: `${shots}/v2-1-tools.png` });
@@ -308,6 +308,65 @@ try {
 	check((await page.locator('.pdf-ink-page').count()) === 5 && (await count()) === total, 'after reopening: the added page and all ink are back');
 	await page.waitForTimeout(400);
 	await page.screenshot({ path: `${shots}/v2-4-reopened.png` });
+
+	// --- v0.3: width slider, easier scribble, follow palette, add-page tile, ⋯ menu, practice pad
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await tool('Pen');
+	await page.locator('.pdf-ink-toolbar .pdf-ink-width-slider').fill('0');
+	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()) === '0.1 pt', 'width slider goes down to 0.1 pt');
+	await pencil(0, line(100, 790, 300, 795));
+	await settle();
+	check((await allStrokes()).some((s) => s.width === 0.1), 'a hair-thin stroke is saved at 0.1 pt');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Medium"]').click();
+	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()) === '1.2 pt', 'presets still work');
+
+	await pencil(0, line(140, 745, 220, 745));
+	await settle();
+	const beforeVertical = await count();
+	await pencil(0, densify(Array.from({ length: 9 }, (_, j) => [130 + j * 12, j % 2 ? 757 : 733]), 10));
+	await settle();
+	check((await count()) === beforeVertical - 1, 'an up-and-down scribble erases too');
+
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Follow palette"]').click();
+	check((await page.locator('.pdf-ink-follow.is-visible').count()) === 1, 'follow palette appears from the toolbar');
+	const topBefore = await page.evaluate(() => document.querySelector('.pdf-ink-follow').offsetTop);
+	await pencil(0, line(300, 700, 330, 702));
+	await settle();
+	await page.waitForTimeout(400);
+	const topAfter = await page.evaluate(() => document.querySelector('.pdf-ink-follow').offsetTop);
+	check(topAfter > topBefore + 100, `follow palette slides down with the pen (${topBefore} → ${topAfter}px)`);
+	const limit = await page.evaluate(() => {
+		const f = document.querySelector('.pdf-ink-follow');
+		return f.offsetTop + f.offsetHeight <= document.querySelector('.pdf-ink-stage').clientHeight * 0.96 + 1;
+	});
+	check(limit, 'and stops at its lower limit');
+	await page.locator('.pdf-ink-follow button[aria-label="Highlighter"]').click();
+	check((await currentTool()) === 'highlighter', 'tools can be picked from the follow palette');
+	await tool('Pen');
+	await page.screenshot({ path: `${shots}/v3-1-follow.png` });
+
+	const pagesBefore = await page.locator('.pdf-ink-page').count();
+	await page.locator('.pdf-ink-add-page').scrollIntoViewIfNeeded();
+	await page.locator('.pdf-ink-add-page').click();
+	await settle();
+	const lastInserted = await page.evaluate(() => [...document.querySelectorAll('.pdf-ink-page')].pop().classList.contains('is-inserted'));
+	check((await page.locator('.pdf-ink-page').count()) === pagesBefore + 1 && lastInserted, '"＋ Add page" adds a page at the end');
+
+	await page.locator('.pdf-ink-toolbar button[aria-label="More"]').click();
+	const items = await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item').allTextContents();
+	check(items.some((t) => t.includes('Practise scribble to erase')) && items.some((t) => t.includes('follow palette')), '⋯ menu lists the practice pad and follow palette');
+	await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item', { hasText: 'Practise' }).click();
+	const pad = await page.locator('.pdf-ink-pad-canvas').boundingBox();
+	await page.mouse.move(pad.x + 40, pad.y + 60);
+	await page.mouse.down();
+	for (let j = 1; j <= 8; j++) await page.mouse.move(pad.x + (j % 2 ? 200 : 40), pad.y + 60 + j * 3, { steps: 6 });
+	await page.mouse.up();
+	await page.waitForTimeout(200);
+	check((await page.locator('.pdf-ink-pad-result.is-good').count()) === 1 && (await page.locator('.pdf-ink-pad-result').first().textContent()).startsWith('✓ Would erase'), 'practice pad says the scribble would erase');
+	check((await page.evaluate(() => window.__ink.samples.length)) === 1, 'practice strokes are kept for tuning');
+	await page.screenshot({ path: `${shots}/v3-2-pad.png` });
+	await page.locator('.pdf-ink-harness-overlay button', { hasText: 'Close' }).click();
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {

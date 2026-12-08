@@ -139,6 +139,20 @@ try {
 	check(data?.pages?.['1']?.length === 1, 'the file holds 1 editable stroke on page 1');
 	await page.screenshot({ path: join(shots, 'obsidian-1-written.png') });
 
+	// Title bar hidden; ⋯ menu.
+	const titleHidden = await page.evaluate(() => {
+		const leaf = document.querySelector('.workspace-leaf.mod-active .workspace-leaf-content[data-type="pdf-ink"]');
+		return !!leaf?.classList.contains('pdf-ink-no-title') && getComputedStyle(leaf.querySelector('.view-header')).display === 'none';
+	});
+	check(titleHidden, 'the title bar above the PDF is hidden');
+	await page.locator('.pdf-ink-toolbar button[aria-label="More"]').click();
+	const more = await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item').allTextContents();
+	check(['Show title bar', 'Open in Obsidian PDF viewer', 'Export annotated PDF', 'Practise scribble to erase…'].every((t) => more.includes(t)), '⋯ menu has title bar, Obsidian viewer, export and practice');
+	await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item', { hasText: 'Show title bar' }).click();
+	check(await page.evaluate(() => getComputedStyle(document.querySelector('.workspace-leaf.mod-active .workspace-leaf-content[data-type="pdf-ink"] .view-header')).display !== 'none'), '"Show title bar" brings it back');
+	await page.locator('.pdf-ink-toolbar button[aria-label="More"]').click();
+	await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item', { hasText: 'Hide title bar' }).click();
+
 	// Gestures menu, text selection, adding a page, export.
 	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
 	check((await page.locator('.pdf-ink-gesture-menu input').count()) === 5, 'Gestures menu opens with 5 switches');
@@ -185,6 +199,33 @@ try {
 	await page.waitForTimeout(500);
 	await page.screenshot({ path: join(shots, 'obsidian-2-reopened.png') });
 
+	// Notebooks.
+	await page.evaluate(() => window.app.commands.executeCommandById('pdf-ink:new-notebook'));
+	await page.waitForFunction(() => window.app.workspace.activeLeaf?.view?.file?.path === 'Untitled notebook.pdf', null, { timeout: 10000 });
+	await page.waitForSelector('.workspace-leaf.mod-active .pdf-ink-page canvas.pdf-ink-pdf', { timeout: 10000 });
+	check((await page.evaluate(() => window.app.workspace.activeLeaf.view.getViewType())) === 'pdf-ink', '"New notebook" creates Untitled notebook.pdf and opens it to write on');
+	await page.evaluate(() => window.app.commands.executeCommandById('file-explorer:new-file'));
+	await page.waitForTimeout(800);
+	check((await page.evaluate(() => window.app.workspace.activeLeaf?.view?.file?.extension)) === 'md', 'on a Mac, "New note" still makes a Markdown note (setting: iPad only)');
+	await page.evaluate(async () => {
+		const plugin = window.app.plugins.plugins['pdf-ink'];
+		plugin.settings.newNoteCreatesNotebook = 'always';
+		await plugin.saveSettings();
+		window.app.commands.executeCommandById('file-explorer:new-file');
+	});
+	await page.waitForFunction(() => window.app.workspace.activeLeaf?.view?.file?.path === 'Untitled notebook 1.pdf', null, { timeout: 10000 }).catch(() => {});
+	check((await page.evaluate(() => window.app.workspace.activeLeaf?.view?.getViewType())) === 'pdf-ink', 'with "Everywhere", "New note" makes a PDF notebook');
+	await page.evaluate(async () => {
+		const plugin = window.app.plugins.plugins['pdf-ink'];
+		plugin.settings.newNoteCreatesNotebook = 'tablet';
+		await plugin.saveSettings();
+		const leaf = window.app.workspace.getLeaf('tab');
+		window.app.workspace.setActiveLeaf(leaf, { focus: true });
+	});
+	await page.waitForTimeout(800);
+	const emptyAction = await page.locator('.workspace-leaf-content[data-type="empty"] .pdf-ink-empty-action').first().textContent().catch(() => '');
+	check(emptyAction === 'New notebook (PDF)', `the new-tab page offers "New notebook (PDF)"`);
+
 	// Switch this tab to Obsidian's own viewer and back.
 	await page.evaluate(() => window.app.commands.executeCommandById('pdf-ink:open-current-pdf-in-builtin-viewer'));
 	await page.waitForTimeout(800);
@@ -196,6 +237,34 @@ try {
 	check((await page.evaluate(() => window.app.viewRegistry.getTypeByExtension('pdf'))) === 'pdf', 'disabling the plugin restores the built-in PDF viewer');
 
 	check(errors.length === 0, `no uncaught errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+
+	// iPad: switch Obsidian to its tablet layout; "New note" on the new-tab page makes a notebook.
+	await page.evaluate(() => window.app.plugins.enablePluginAndSave('pdf-ink'));
+	await page.waitForTimeout(500);
+	await page.setViewportSize({ width: 1180, height: 820 });
+	await page.evaluate(() => window.app.emulateMobile(true));
+	await page.waitForTimeout(3000);
+	page = null;
+	for (let i = 0; i < 60 && !page; i++) {
+		for (const c of browser.contexts()) for (const p of c.pages()) if (p.url().startsWith('app://')) page = p;
+		if (!page) await new Promise((r) => setTimeout(r, 500));
+	}
+	await page.waitForFunction(() => window.app?.workspace?.layoutReady && window.app.plugins.plugins['pdf-ink'], null, { timeout: 30000 });
+	await page.waitForTimeout(800);
+	check(await page.evaluate(() => document.body.classList.contains('is-tablet')), 'Obsidian is in iPad (tablet) layout');
+	await page.evaluate(() => {
+		const leaf = window.app.workspace.getLeaf('tab');
+		window.app.workspace.setActiveLeaf(leaf, { focus: true });
+	});
+	await page.waitForTimeout(800);
+	const newNote = page.locator('.workspace-leaf.mod-active [aria-label="New note"]');
+	const labelled = await newNote.textContent().catch(() => '');
+	await newNote.click();
+	await page.waitForFunction(() => window.app.workspace.activeLeaf?.view?.getViewType() === 'pdf-ink', null, { timeout: 10000 }).catch(() => {});
+	const made = await page.evaluate(() => window.app.workspace.activeLeaf?.view?.file?.path ?? '');
+	check(/^Untitled notebook.*\.pdf$/.test(made), `on iPad, tapping "New note" makes a PDF notebook (${made}; button reads "${labelled.trim()}")`);
+	await page.waitForTimeout(800);
+	await page.screenshot({ path: join(shots, 'obsidian-3-ipad-notebook.png') });
 } catch (err) {
 	console.error(err);
 	failed++;

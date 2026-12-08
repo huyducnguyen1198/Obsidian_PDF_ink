@@ -48,6 +48,8 @@ src/editor/editor.ts       the paper: pages, rendering, input routing, hold dete
 src/editor/toolbar.ts      toolbar
 src/editor/controls.ts     tool buttons, colour/size controls, popovers (shared by toolbar + palette)
 src/editor/sidebar.ts      page thumbnails + PDF outline
+src/editor/follow-palette.ts  tool strip that follows the pen up and down
+src/editor/scribble-pad.ts    "Practise scribble to erase" pad (also logs samples for tuning)
 src/editor/text.ts         PDF text layer (select/highlight) and links
 src/editor/tools/          one file per tool: ink (pen/highlighter + shapes + scribble-erase),
                            eraser (whole/partial), lasso, laser
@@ -55,10 +57,12 @@ src/model.ts               strokes, inserted pages, file format (v2), Change/und
 src/pages.ts               page order with inserted pages
 src/store.ts               load → merge → save cycle (queued; never drops strokes)
 src/render.ts              stroke drawing (perfect-freehand), shared with export
-src/shapes.ts              shape recognition, scribble detection
+src/shapes.ts              shape recognition, scribble detection (Easy/Normal/Strict)
 src/geometry.ts            eraser/lasso hit testing, partial-erase splitting
 src/templates.ts           blank / lined / grid / dotted page backgrounds
 src/export.ts              annotated PDF export (pdf-lib)
+src/notebook.ts            blank notebook PDFs (A4/Letter, lined/grid/dotted)
+src/obsidian/scribble-modal.ts  practice pad in an Obsidian dialog
 dev/harness/               browser harness (editor without Obsidian)
 scripts/                   build, deploy, test and screenshot scripts
 ```
@@ -96,3 +100,10 @@ read-only, so it never overwrites them. Full description in
    ```
 3. The **Release** GitHub Action builds the plugin and publishes a GitHub release
    with `main.js`, `manifest.json` and `styles.css`. BRAT users then get the update.
+
+## Tuning scribble to erase
+
+The practice pad (⋯ → *Practise scribble to erase*) saves each stroke, labelled
+"scribble" or "writing", to `.obsidian/plugins/pdf-ink/scribble-samples.json`
+(newest 300). With an iCloud vault that file syncs to the Mac, so real samples
+can drive changes to `analyzeScribble` in `src/shapes.ts`.

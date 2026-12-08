@@ -1,12 +1,13 @@
 import type { InkTool } from '../model';
-import { EraserMode, isInkTool, PALETTES, TOOL_IDS, TOOL_INFO, ToolId, ToolPrefs, WIDTHS } from '../prefs';
+import { EraserMode, formatWidth, isInkTool, PALETTES, sliderFromWidth, TOOL_IDS, TOOL_INFO, ToolId, ToolPrefs, widthFromSlider, WIDTHS } from '../prefs';
 
 export type IconFn = (el: HTMLElement, name: string) => void;
 
 export interface StyleActions {
 	setTool(tool: ToolId): void;
 	setColor(color: string): void;
-	setSize(index: number): void;
+	/** `done` is false while a slider is being dragged. */
+	setWidth(width: number, done: boolean): void;
 	setEraserMode(mode: EraserMode): void;
 }
 
@@ -46,7 +47,9 @@ export class StyleControls {
 	private swatches: { el: HTMLElement; color: string }[] = [];
 	private customSwatch: HTMLElement | null = null;
 	private customInput: HTMLInputElement | null = null;
-	private sizeButtons: HTMLElement[] = [];
+	private sizeButtons: { el: HTMLElement; width: number }[] = [];
+	private slider: HTMLInputElement | null = null;
+	private widthLabel: HTMLElement | null = null;
 	private modeButtons = new Map<EraserMode, HTMLElement>();
 
 	constructor(readonly el: HTMLElement, private readonly actions: StyleActions) {}
@@ -62,6 +65,8 @@ export class StyleControls {
 		g.empty();
 		this.swatches = [];
 		this.sizeButtons = [];
+		this.slider = null;
+		this.widthLabel = null;
 		this.modeButtons.clear();
 		this.customSwatch = null;
 		this.customInput = null;
@@ -101,7 +106,7 @@ export class StyleControls {
 		this.customInput = input;
 
 		const sizes = g.createDiv({ cls: 'pdf-ink-sizes' });
-		WIDTHS[tool].forEach((_, i) => {
+		WIDTHS[tool].forEach((width, i) => {
 			const b = sizes.createEl('button', {
 				cls: 'pdf-ink-size',
 				attr: { 'aria-label': ['Thin', 'Medium', 'Thick'][i] ?? `Size ${i + 1}`, type: 'button' },
@@ -110,10 +115,21 @@ export class StyleControls {
 			dot.style.width = dot.style.height = `${4 + i * 4}px`;
 			b.addEventListener('click', (e) => {
 				e.preventDefault();
-				this.actions.setSize(i);
+				this.actions.setWidth(width, true);
 			});
-			this.sizeButtons.push(b);
+			this.sizeButtons.push({ el: b, width });
 		});
+		// Fine control, all the way down to hair-thin lines.
+		const slider = sizes.createEl('input', {
+			cls: 'pdf-ink-width-slider',
+			attr: { type: 'range', min: '0', max: '1000', step: '1', 'aria-label': 'Stroke width' },
+		});
+		slider.addEventListener('input', () => this.actions.setWidth(widthFromSlider(tool, Number(slider.value)), false));
+		slider.addEventListener('change', () => this.actions.setWidth(widthFromSlider(tool, Number(slider.value)), true));
+		// Keep the page from scrolling while the slider is dragged on iPad.
+		slider.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+		this.slider = slider;
+		this.widthLabel = sizes.createSpan({ cls: 'pdf-ink-width-label' });
 	}
 
 	private updateInk(prefs: ToolPrefs, tool: InkTool): void {
@@ -131,7 +147,9 @@ export class StyleControls {
 			this.customSwatch.toggleClass('is-active', !inPalette);
 			if (this.customInput.value.toLowerCase() !== custom.toLowerCase()) this.customInput.value = custom;
 		}
-		this.sizeButtons.forEach((b, i) => b.toggleClass('is-active', i === style.size));
+		for (const { el, width } of this.sizeButtons) el.toggleClass('is-active', Math.abs(width - style.width) < 0.01);
+		if (this.slider && document.activeElement !== this.slider) this.slider.value = String(sliderFromWidth(tool, style.width));
+		this.widthLabel?.setText(`${formatWidth(style.width)} pt`);
 	}
 }
 

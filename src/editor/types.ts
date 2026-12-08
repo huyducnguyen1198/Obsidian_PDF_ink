@@ -1,6 +1,7 @@
 import type { Change, InkDocument } from '../model';
 import type { PageEntry } from '../pages';
 import type { ToolPrefs } from '../prefs';
+import type { ScribbleSensitivity } from '../shapes';
 
 /** A clickable link area on a PDF page, in page units. */
 export interface LinkArea {
@@ -60,6 +61,7 @@ export interface EditorContext {
 	readonly holdShapes: boolean;
 	/** Scribbling back and forth over ink with the pen erases it. */
 	readonly scribbleErase: boolean;
+	readonly scribbleSensitivity: ScribbleSensitivity;
 	scaleOf(slot: PageSlot): number;
 	slotByKey(key: string): PageSlot | undefined;
 	/** Apply a change, record it for undo, redraw and save. */

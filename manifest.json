@@ -1,7 +1,7 @@
 {
   "id": "pdf-ink",
   "name": "PDF Ink",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.5.7",
   "description": "Write on PDFs with Apple Pencil like paper. Handwriting is auto-saved as editable strokes next to the PDF.",
   "author": "Huy Nguyen",

@@ -607,3 +607,294 @@
 .pdf-ink-page.is-inserted {
 	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18), inset 0 0 0 1px rgba(80, 120, 230, 0.15);
 }
+
+/* ======================= v0.3 ======================= */
+
+/* hide Obsidian's title bar (file path, ← →) above PDF Ink */
+.workspace-leaf-content.pdf-ink-no-title > .view-header {
+	display: none;
+}
+
+/* width slider */
+.pdf-ink-width-slider {
+	width: 96px;
+	margin: 0 4px 0 6px;
+	accent-color: var(--interactive-accent);
+	touch-action: none;
+}
+
+.pdf-ink-width-label {
+	min-width: 44px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+/* ⋯ menu */
+.pdf-ink-menu-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	min-width: 230px;
+	height: 40px;
+	padding: 0 10px;
+	border-radius: 8px;
+	background: transparent !important;
+	box-shadow: none !important;
+	justify-content: flex-start;
+	font-size: var(--font-ui-small);
+}
+
+.pdf-ink-menu-item:hover {
+	background: var(--background-modifier-hover) !important;
+}
+
+.pdf-ink-menu-icon {
+	display: inline-flex;
+	color: var(--text-muted);
+}
+
+.pdf-ink-menu-spaced {
+	margin-top: 12px;
+}
+
+.pdf-ink-slider-row {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 8px 2px;
+	min-width: 280px;
+}
+
+.pdf-ink-slider-row input[type='range'] {
+	width: 100%;
+	accent-color: var(--interactive-accent);
+}
+
+/* follow palette */
+.pdf-ink-follow {
+	position: absolute;
+	z-index: 12;
+	top: 8px;
+	display: none;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	padding: 6px 4px;
+	border-radius: 22px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: 0 6px 22px rgba(0, 0, 0, 0.2);
+	transition: top 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.pdf-ink-follow.no-transition {
+	transition: none;
+}
+
+.pdf-ink-follow.is-visible {
+	display: flex;
+}
+
+.pdf-ink-follow.is-left {
+	left: 6px;
+}
+
+.pdf-ink-follow.is-right {
+	right: 14px;
+}
+
+.pdf-ink-follow-group {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+}
+
+.pdf-ink-follow-group + .pdf-ink-follow-group:not(.is-hidden) {
+	margin-top: 4px;
+	padding-top: 6px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.pdf-ink-follow .pdf-ink-btn {
+	width: 36px;
+	height: 36px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent;
+	box-shadow: none;
+	border-radius: 18px;
+}
+
+.pdf-ink-follow .pdf-ink-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.pdf-ink-follow .pdf-ink-btn:disabled {
+	opacity: 0.35;
+}
+
+.pdf-ink-follow .pdf-ink-swatch {
+	width: 22px;
+	height: 22px;
+	margin: 3px 0;
+}
+
+/* "+ Add page" tile after the last page */
+.pdf-ink-add-page {
+	margin: 0 auto 24px;
+	height: 72px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 2px dashed var(--background-modifier-border);
+	border-radius: 8px;
+	color: var(--text-muted);
+	font-size: var(--font-ui-medium);
+	cursor: pointer;
+	flex: none;
+}
+
+.pdf-ink-add-page:hover {
+	border-color: var(--interactive-accent);
+	color: var(--interactive-accent);
+}
+
+/* scribble practice pad */
+.pdf-ink-pad-modal {
+	width: min(760px, 96vw);
+}
+
+.pdf-ink-scribble-pad {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+
+.pdf-ink-pad-help,
+.pdf-ink-pad-note {
+	margin: 0;
+	font-size: var(--font-ui-small);
+	color: var(--text-muted);
+}
+
+.pdf-ink-pad-note {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+}
+
+.pdf-ink-pad-controls .pdf-ink-menu-row {
+	flex-wrap: wrap;
+	align-items: center;
+	margin-bottom: 4px;
+}
+
+.pdf-ink-pad-label {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.pdf-ink-pad-canvas {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	touch-action: none;
+	background: #fff;
+	align-self: center;
+}
+
+.pdf-ink-pad-results {
+	max-height: 160px;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.pdf-ink-pad-result {
+	padding: 6px 10px;
+	border-radius: 8px;
+	font-size: var(--font-ui-small);
+	border-left: 4px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+
+.pdf-ink-pad-result.is-good {
+	border-left-color: #1f8a4c;
+}
+
+.pdf-ink-pad-result.is-bad {
+	border-left-color: #d62f2f;
+}
+
+.pdf-ink-pad-detail {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	margin-top: 2px;
+}
+
+.pdf-ink-harness-overlay {
+	position: fixed;
+	inset: 40px;
+	z-index: 100;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 12px;
+	padding: 16px;
+	overflow: auto;
+	box-shadow: 0 10px 40px rgba(0, 0, 0, 0.3);
+}
+
+/* Obsidian's mobile theme pads every <button>; keep PDF Ink's round controls round. */
+.pdf-ink-root button.pdf-ink-swatch,
+.pdf-ink-root div.pdf-ink-swatch,
+.pdf-ink-follow button.pdf-ink-swatch {
+	width: 26px !important;
+	height: 26px !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+	padding: 0 !important;
+	box-sizing: border-box !important;
+	border-radius: 50% !important;
+	flex: none !important;
+}
+
+.pdf-ink-follow button.pdf-ink-swatch {
+	width: 22px !important;
+	height: 22px !important;
+}
+
+.pdf-ink-root button.pdf-ink-size {
+	width: 30px !important;
+	height: 30px !important;
+	min-width: 0 !important;
+	min-height: 0 !important;
+	padding: 0 !important;
+	display: inline-flex !important;
+	align-items: center;
+	justify-content: center;
+	flex: none !important;
+}
+
+.pdf-ink-root .pdf-ink-size-dot {
+	flex: none;
+	display: block !important;
+}
+
+.pdf-ink-root button.pdf-ink-btn {
+	min-width: 0 !important;
+	min-height: 0 !important;
+	padding: 0 !important;
+	flex: none;
+}
+
+.pdf-ink-root button.pdf-ink-chip {
+	min-height: 0 !important;
+	height: 30px !important;
+	padding: 0 10px !important;
+}

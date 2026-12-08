@@ -15,7 +15,7 @@ import {
 	SyncBase,
 } from '../src/model';
 import { insertionPoint, pageOrder } from '../src/pages';
-import { isScribble, recognizeShape } from '../src/shapes';
+import { analyzeScribble, isScribble, recognizeShape } from '../src/shapes';
 import { InkStore, TextStorage } from '../src/store';
 
 let n = 0;
@@ -436,31 +436,45 @@ describe('shape recognition', () => {
 });
 
 describe('scribble to erase', () => {
-	const zigzag = (passes: number, w = 120, h = 20) => {
-		const out: number[][] = [];
-		for (let i = 0; i <= passes; i++) {
-			const x = i % 2 === 0 ? 10 : 10 + w;
-			out.push([x, 50 + (h * i) / passes]);
+	/** A zigzag with `legs` back-and-forth strokes, sideways (default) or up and down. */
+	const zigzag = (legs: number, w = 120, h = 20, vertical = false) => {
+		const corners: number[][] = [];
+		for (let i = 0; i <= legs; i++) {
+			const a = i % 2 === 0 ? 0 : 1;
+			const b = (h * i) / legs;
+			corners.push(vertical ? [10 + (w * i) / legs, 50 + a * h] : [10 + a * w, 50 + b]);
 		}
-		// densify
 		const dense: number[][] = [];
-		for (let i = 0; i < out.length - 1; i++) {
-			for (let k = 0; k < 20; k++) dense.push([out[i][0] + ((out[i + 1][0] - out[i][0]) * k) / 20, out[i][1] + ((out[i + 1][1] - out[i][1]) * k) / 20]);
+		for (let i = 0; i < corners.length - 1; i++) {
+			for (let k = 0; k < 20; k++) dense.push([corners[i][0] + ((corners[i + 1][0] - corners[i][0]) * k) / 20, corners[i][1] + ((corners[i + 1][1] - corners[i][1]) * k) / 20]);
 		}
-		dense.push(out[out.length - 1]);
+		dense.push(corners[corners.length - 1]);
 		return pts(dense);
 	};
 
-	it('recognises a back-and-forth scribble', () => {
+	it('recognises a sideways scribble', () => {
 		expect(isScribble(zigzag(7))).toBe(true);
 		expect(isScribble(zigzag(9, 60, 40))).toBe(true);
+	});
+
+	it('recognises an up-and-down scribble over a word', () => {
+		expect(isScribble(zigzag(8, 100, 18, true))).toBe(true);
+	});
+
+	it('sensitivity changes how many strokes are needed', () => {
+		const four = zigzag(4);
+		expect(analyzeScribble(four, 'easy').isScribble).toBe(true);
+		expect(analyzeScribble(four, 'normal').isScribble).toBe(false);
+		expect(analyzeScribble(four, 'normal').reason).toMatch(/Only 4 back-and-forth strokes \(need 5\)/);
+		expect(analyzeScribble(zigzag(5), 'normal').isScribble).toBe(true);
+		expect(analyzeScribble(zigzag(5), 'strict').isScribble).toBe(false);
 	});
 
 	it('ignores a short zigzag (e.g. a "W" or "M")', () => {
 		expect(isScribble(zigzag(3))).toBe(false);
 	});
 
-	it('ignores cursive handwriting', () => {
+	it('ignores cursive loops', () => {
 		const cursive = Array.from({ length: 200 }, (_, i) => {
 			const t = (i / 200) * Math.PI * 2 * 8;
 			return [10 + 1.9 * t + 2.6 * Math.sin(t), 60 - 6 * (1 - Math.cos(t))];
@@ -473,10 +487,44 @@ describe('scribble to erase', () => {
 			const a = (i / 240) * Math.PI * 2 * 3;
 			return [100 + 60 * Math.cos(a), 50 + 15 * Math.sin(a)];
 		});
-		expect(isScribble(pts(loops))).toBe(false);
+		const result = analyzeScribble(pts(loops));
+		expect(result.isScribble).toBe(false);
+		expect(result.reason).toMatch(/circle/);
 	});
 
 	it('ignores straight lines and underlines', () => {
 		expect(isScribble(pts([[0, 0], [50, 0], [100, 1], [150, 0], [200, 1], [250, 0], [300, 0], [350, 1], [400, 0], [450, 0]]))).toBe(false);
+	});
+});
+
+describe('notebooks', () => {
+	it('creates a one-page PDF of the right size, with the paper lines drawn in', async () => {
+		const { PDFDocument } = await import('pdf-lib');
+		const { createNotebookPdf } = await import('../src/notebook');
+		const lined = await createNotebookPdf('lined', 'A4');
+		const doc = await PDFDocument.load(lined);
+		expect(doc.getPageCount()).toBe(1);
+		const { width, height } = doc.getPage(0).getSize();
+		expect([Math.round(width), Math.round(height)]).toEqual([595, 842]);
+		const letter = await PDFDocument.load(await createNotebookPdf('blank', 'Letter'));
+		expect(letter.getPage(0).getSize()).toEqual({ width: 612, height: 792 });
+		// lined paper carries drawing operators; a blank page doesn't
+		expect(lined.byteLength).toBeGreaterThan((await createNotebookPdf('blank', 'A4')).byteLength + 200);
+	});
+});
+
+describe('preferences', () => {
+	it('upgrades v0.2 size buttons to widths and clamps widths to the allowed range', async () => {
+		const { clonePrefs, widthFromSlider, sliderFromWidth, formatWidth } = await import('../src/prefs');
+		const old = clonePrefs({ pen: { color: '#2457d6', size: 0 } as never, highlighter: { color: '#ffe66d', size: 2 } as never });
+		expect(old.pen).toEqual({ color: '#2457d6', width: 1.0 });
+		expect(old.highlighter.width).toBe(20);
+		expect(clonePrefs({ pen: { color: '#000', width: 0.01 } }).pen.width).toBe(0.1);
+		expect(widthFromSlider('pen', 0)).toBe(0.1);
+		expect(widthFromSlider('pen', 1000)).toBe(8);
+		expect(widthFromSlider('pen', sliderFromWidth('pen', 0.3))).toBeCloseTo(0.3, 1);
+		expect(formatWidth(0.25)).toBe('0.25');
+		expect(formatWidth(1.5)).toBe('1.5');
+		expect(formatWidth(2)).toBe('2');
 	});
 });
