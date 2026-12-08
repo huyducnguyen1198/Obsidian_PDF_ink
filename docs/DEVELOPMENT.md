@@ -1,0 +1,80 @@
+# Development
+
+You need Node.js 20 or later.
+
+```bash
+npm install
+npm run build          # type-check + bundle → main.js
+npm test               # unit tests
+```
+
+## Try changes on your iPad
+
+If your vault is in iCloud (`~/Library/Mobile Documents/iCloud~md~obsidian/Documents/<Vault>`),
+create `deploy.local.json` (git-ignored):
+
+```json
+{ "vaults": ["/Users/<you>/Library/Mobile Documents/iCloud~md~obsidian/Documents/<Vault>"] }
+```
+
+| Command | What it does |
+|---|---|
+| `npm run deploy` | Builds and copies the plugin into the vaults in `deploy.local.json` |
+| `npm run dev:deploy` | Watches the code and re-copies on every change |
+| `npm run install-plugin -- "/path/to/vault"` | Copies into any vault |
+
+iCloud delivers the files to the iPad within about a minute. Then quit
+Obsidian on the iPad from the app switcher and reopen it, so the new version
+loads.
+
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `npm test` | File format, three-way merge, save/sync store, undo/redo, eraser geometry (vitest) |
+| `npm run harness` | Opens the editor in a plain browser with a sample PDF at http://localhost:8765 |
+| `npm run test:browser` | Automated checks in Chrome: simulated Pencil, autosave, merge, zoom… (needs Google Chrome) |
+| `npm run test:obsidian` | Automated checks inside the real Obsidian app, using a throwaway vault and a separate profile, so your own vaults are not touched (needs Obsidian in `/Applications`) |
+| `node scripts/screenshot.mjs` | Regenerates `docs/images/screenshot.png` in real Obsidian |
+
+## Code map
+
+```
+src/main.ts              plugin entry: opens .pdf files, file menu, commands, rename handling
+src/settings.ts          settings tab
+src/obsidian/view.ts     Obsidian FileView wrapper (load/unload, ⌘Z, page state, #page= links)
+src/obsidian/storage.ts  vault file access
+src/editor/editor.ts     the paper: pages, lazy pdf.js rendering, Pencil/mouse input, zoom, autosave
+src/editor/toolbar.ts    toolbar
+src/model.ts             strokes, sidecar file format, three-way merge
+src/store.ts             load → merge → save cycle (queued; never drops strokes)
+src/render.ts            stroke drawing (perfect-freehand)
+src/geometry.ts          eraser hit testing
+dev/harness/             browser harness (editor without Obsidian)
+scripts/                 build, deploy, test and screenshot scripts
+```
+
+## How input works on iPad
+
+Obsidian on iPad runs in WebKit. The Apple Pencil arrives as touch events with
+`touchType === "stylus"`. Those touches are blocked from scrolling with
+`preventDefault`, so fingers keep native scrolling. On desktop, mouse and pen
+input use pointer events. See [research.md §3](research.md#3-building-an-obsidian-plugin-and-what-changes-on-ipad)
+for details.
+
+## Ink file format
+
+`Lecture.pdf` → `Lecture.pdf.ink.json`, plain JSON with one stroke per line.
+Coordinates are in PDF points from the page's top-left corner, and `pts` is a
+flat list of `x, y, pressure` triples. Full description in
+[research.md §5](research.md#5-design-of-v1).
+
+## Releasing
+
+1. Bump `version` in `manifest.json` and `package.json`, and add it to `versions.json`.
+2. Commit, then tag it with exactly the same version (no `v` prefix) and push the tag:
+   ```bash
+   git tag 0.2.0 && git push origin 0.2.0
+   ```
+3. The **Release** GitHub Action builds the plugin and publishes a GitHub release
+   with `main.js`, `manifest.json` and `styles.css`. BRAT users then get the update.

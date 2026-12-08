@@ -1,0 +1,20 @@
+# Local reference material — never commit
+ipad_ipa/
+
+# Dependencies & build output
+node_modules/
+main.js
+*.js.map
+dist/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Browser harness build output
+dev/harness/out/
+test-results/
+
+# Machine-specific vault paths for `npm run deploy`
+deploy.local.json

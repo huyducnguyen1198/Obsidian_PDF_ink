@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>PDF Ink harness</title>
+<style>
+  /* Stand-ins for the Obsidian theme variables the plugin uses. */
+  :root {
+    --background-primary: #ffffff; --background-secondary: #eceef1;
+    --background-modifier-border: #d9dbe0; --background-modifier-hover: #e7e8ec;
+    --interactive-accent: #7b6cd9; --text-on-accent: #fff; --text-normal: #222;
+    --text-muted: #666; --text-faint: #999; --radius-s: 6px; --font-ui-smaller: 12px;
+  }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, sans-serif; }
+  #app { position: fixed; inset: 0; }
+  button { border: none; font-size: 18px; cursor: pointer; }
+</style>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="harness.js"></script>
+</body>
+</html>

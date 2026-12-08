@@ -1,0 +1,251 @@
+/* PDF Ink — handwriting on PDFs */
+
+.pdf-ink-view-content {
+	padding: 0 !important;
+	overflow: hidden !important;
+}
+
+.pdf-ink-loading {
+	padding: 2em;
+	color: var(--text-muted);
+	text-align: center;
+}
+
+.pdf-ink-root {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	width: 100%;
+	min-height: 0;
+}
+
+/* ---------- toolbar ---------- */
+
+.pdf-ink-toolbar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+	padding: 4px 8px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	overflow-x: auto;
+	scrollbar-width: none;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.pdf-ink-toolbar::-webkit-scrollbar {
+	display: none;
+}
+
+.pdf-ink-group {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding-right: 6px;
+	border-right: 1px solid var(--background-modifier-border);
+	flex: none;
+}
+
+.pdf-ink-group:empty {
+	display: none;
+}
+
+.pdf-ink-toolbar .pdf-ink-btn {
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius-s);
+	background: transparent;
+	box-shadow: none;
+}
+
+.pdf-ink-toolbar .pdf-ink-btn.is-active {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.pdf-ink-toolbar .pdf-ink-btn:disabled {
+	opacity: 0.35;
+}
+
+.pdf-ink-swatch {
+	position: relative;
+	width: 26px;
+	height: 26px;
+	margin: 0 2px;
+	padding: 0;
+	border-radius: 50%;
+	background: var(--swatch) !important;
+	border: 2px solid var(--background-modifier-border);
+	box-shadow: none !important;
+	flex: none;
+	cursor: pointer;
+}
+
+.pdf-ink-swatch.is-active {
+	border-color: var(--interactive-accent);
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.pdf-ink-swatch-custom {
+	background:
+		conic-gradient(from 0deg, #f44, #fd4, #4d4, #4df, #44f, #f4f, #f44) !important;
+}
+
+.pdf-ink-swatch-custom::after {
+	content: '';
+	position: absolute;
+	inset: 5px;
+	border-radius: 50%;
+	background: var(--swatch);
+}
+
+.pdf-ink-swatch-custom input[type='color'] {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	opacity: 0;
+	cursor: pointer;
+	border: none;
+	padding: 0;
+}
+
+.pdf-ink-sizes {
+	display: flex;
+	align-items: center;
+	margin-left: 4px;
+}
+
+.pdf-ink-size {
+	width: 30px;
+	height: 30px;
+	padding: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: transparent !important;
+	box-shadow: none !important;
+	border-radius: var(--radius-s);
+}
+
+.pdf-ink-size.is-active {
+	background: var(--background-modifier-hover) !important;
+}
+
+.pdf-ink-size-dot {
+	display: block;
+	border-radius: 50%;
+	background: var(--text-normal);
+}
+
+.pdf-ink-status {
+	margin-left: auto;
+	padding-left: 8px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	white-space: nowrap;
+	flex: none;
+}
+
+/* ---------- pages ---------- */
+
+.pdf-ink-stage {
+	position: relative;
+	flex: 1 1 auto;
+	min-height: 0;
+	isolation: isolate;
+	background: var(--background-secondary);
+}
+
+.pdf-ink-scroller {
+	position: absolute;
+	inset: 0;
+	overflow: auto;
+	/* Fingers scroll; Apple Pencil touches are intercepted in JS. */
+	touch-action: pan-x pan-y;
+	overscroll-behavior: contain;
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-touch-callout: none;
+	-webkit-tap-highlight-color: transparent;
+}
+
+.pdf-ink-pages {
+	display: flex;
+	flex-direction: column;
+	gap: 16px;
+	padding: 16px;
+	width: max-content;
+	min-width: 100%;
+	box-sizing: border-box;
+}
+
+.pdf-ink-page {
+	position: relative;
+	margin: 0 auto;
+	flex: none;
+	background: #ffffff;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+.pdf-ink-page canvas {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	display: block;
+}
+
+.pdf-ink-pdf {
+	z-index: 0;
+}
+
+/* Multiply keeps PDF text visible through highlighter and dark ink stays dark. */
+.pdf-ink-ink {
+	z-index: 1;
+	mix-blend-mode: multiply;
+	pointer-events: none;
+}
+
+.pdf-ink-live {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	z-index: 5;
+	pointer-events: none;
+	mix-blend-mode: multiply;
+}
+
+.pdf-ink-root[data-tool='pen'] .pdf-ink-page,
+.pdf-ink-root[data-tool='highlighter'] .pdf-ink-page {
+	cursor: crosshair;
+}
+
+.pdf-ink-root[data-tool='eraser'] .pdf-ink-page {
+	cursor: cell;
+}
+
+/* Bottom centre: the bottom-right corner is taken by Obsidian's status bar on desktop. */
+.pdf-ink-indicator {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	bottom: 12px;
+	z-index: 6;
+	padding: 2px 8px;
+	border-radius: 10px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	background: var(--background-primary);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.15);
+	pointer-events: none;
+	opacity: 0.85;
+}

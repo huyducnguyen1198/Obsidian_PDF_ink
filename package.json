@@ -1,0 +1,47 @@
+{
+  "name": "pdf-ink",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Handwrite on PDFs in Obsidian (built for iPad + Apple Pencil). Ink is auto-saved as editable strokes in a sidecar JSON file.",
+  "main": "main.js",
+  "type": "module",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "dev:deploy": "node esbuild.config.mjs --deploy",
+    "build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
+    "deploy": "npm run build && node scripts/install-plugin.mjs",
+    "test": "vitest run",
+    "test:browser": "node scripts/e2e.mjs",
+    "test:obsidian": "npm run build && node scripts/obsidian-e2e.mjs",
+    "harness": "node scripts/harness.mjs",
+    "sample-pdf": "node scripts/make-sample-pdf.mjs",
+    "install-plugin": "node scripts/install-plugin.mjs",
+    "screenshot": "npm run build && node scripts/screenshot.mjs"
+  },
+  "keywords": [
+    "obsidian",
+    "pdf",
+    "ink",
+    "handwriting",
+    "ipad",
+    "apple-pencil"
+  ],
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.16.0",
+    "pdfjs-dist": "^5.7.284",
+    "playwright-core": "^1.65.2",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "perfect-freehand": "^1.2.3"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/huyducnguyen1198/Obsidian_PDF_ink.git"
+  },
+  "homepage": "https://github.com/huyducnguyen1198/Obsidian_PDF_ink"
+}
