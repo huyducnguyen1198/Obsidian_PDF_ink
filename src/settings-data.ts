@@ -31,6 +31,7 @@ export const DEFAULT_GESTURES: EditorSettings = {
 	followTop: 4,
 	followBottom: 96,
 	hideTitleBar: true,
+	followPencilAngle: true,
 };
 
 export function loadSettings(raw: (Partial<PdfInkSettings> & { twoFingerUndo?: boolean }) | null | undefined): PdfInkSettings {

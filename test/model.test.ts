@@ -575,3 +575,46 @@ describe('settings', () => {
 		expect(loadSettings({ gestures: { eraserTapCount: 7 } } as never).gestures.eraserTapCount).toBe(3);
 	});
 });
+
+describe('pencil and Pencil angle', () => {
+	it('saves pencil strokes with their tilt, and fountain strokes with their nib angle', () => {
+		const pencil: InkStroke = { ...stroke('p', [0, 0, 0.5, 10, 0, 0.5, 20, 0, 0.5]), tool: 'pencil', tilt: [1, 0.5, 0.2] };
+		const fountain: InkStroke = { ...stroke('f'), nib: 'fountain', nibAngle: 0.79 };
+		const back = parseInk(serializeInk(data([['1', [pencil, fountain]]])));
+		const [p, f] = back.strokes.get('1')!;
+		expect(p.tool).toBe('pencil');
+		expect(p.tilt).toEqual([1, 0.5, 0.2]);
+		expect(f.nibAngle).toBe(0.79);
+		// tilt that doesn't match the points is dropped (not trusted)
+		const bad = JSON.stringify({ format: 'obsidian-pdf-ink', version: 2, pages: { '1': [{ ...pencil, tilt: [1] }] } });
+		expect(parseInk(bad).strokes.get('1')![0].tilt).toBeUndefined();
+	});
+
+	const spread = (outline: number[][], dx: number, dy: number, cx: number, cy: number) => {
+		const len = Math.hypot(dx, dy);
+		const mid = outline.filter(([x, y]) => Math.abs(((x - cx) * dx + (y - cy) * dy) / len) < 3);
+		const proj = mid.map(([x, y]) => (x * -dy + y * dx) / len);
+		return Math.max(...proj) - Math.min(...proj);
+	};
+
+	it('turning the nib (Pencil held the other way) swaps thick and thin', async () => {
+		const { penOutline } = await import('../src/render');
+		const line = (dx: number, dy: number) => Array.from({ length: 41 }, (_, i) => [100 + dx * i, 100 + dy * i, 0.5]).flat();
+		const width = (dx: number, dy: number, nibAngle?: number) =>
+			spread(penOutline({ tool: 'pen', color: '#000', width: 4, pts: line(dx, dy), nib: 'fountain', nibAngle }), dx, dy, 100 + dx * 20, 100 + dy * 20);
+		// default nib (45° up-right): up-right is thin
+		expect(width(2, 2)).toBeGreaterThan(width(2, -2) * 2);
+		// nib turned the other way: up-right becomes the thick direction
+		expect(width(2, -2, Math.PI / 4)).toBeGreaterThan(width(2, 2, Math.PI / 4) * 2);
+	});
+
+	it('a tilted pencil draws wider (and lighter) than an upright one', async () => {
+		const { penOutline, pencilAlpha } = await import('../src/render');
+		const pts = Array.from({ length: 41 }, (_, i) => [100 + 2 * i, 100, 0.5]).flat();
+		const upright = { tool: 'pencil' as const, color: '#3c3c3c', width: 2, pts, tilt: new Array(41).fill(1) };
+		const flat = { ...upright, tilt: new Array(41).fill(0.2) };
+		const w = (s: typeof upright) => spread(penOutline(s), 2, 0, 140, 100);
+		expect(w(flat)).toBeGreaterThan(w(upright) * 2.5);
+		expect(pencilAlpha(flat)).toBeLessThan(pencilAlpha(upright));
+	});
+});

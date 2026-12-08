@@ -45,6 +45,8 @@ export interface EditorSettings {
 	followBottom: number;
 	/** Hide Obsidian's title bar (file path, ← →) above PDF Ink. */
 	hideTitleBar: boolean;
+	/** Fountain nib takes its angle from how you hold the Pencil. */
+	followPencilAngle: boolean;
 }
 
 type BooleanSetting = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings];
@@ -138,7 +140,7 @@ const TRIPLE_TAP_GAP_MS = 450;
 const TEMPORARY_ERASER_MS = 6000;
 /** Tools you dip into and come back from: tapping them again returns to the pen. */
 const TEMPORARY_TOOLS: ToolId[] = ['eraser', 'lasso', 'laser', 'text'];
-const ALL_PALETTE_COLORS = [...PALETTES.pen, ...PALETTES.highlighter];
+const ALL_PALETTE_COLORS = [...PALETTES.pen, ...PALETTES.pencil, ...PALETTES.highlighter];
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 
@@ -150,6 +152,25 @@ function pressureCurve(force: number): number {
 
 function isStylus(t: Touch): boolean {
 	return (t as Touch & { touchType?: string }).touchType === 'stylus';
+}
+
+type Angles = { altitude?: number; azimuth?: number };
+
+/** Apple Pencil angles from a touch (iPad). */
+function touchAngles(t: Touch): Angles {
+	const a = t as Touch & { altitudeAngle?: number; azimuthAngle?: number };
+	return typeof a.altitudeAngle === 'number' && a.altitudeAngle > 0 ? { altitude: a.altitudeAngle, azimuth: a.azimuthAngle } : {};
+}
+
+/** Pen angles from a pointer event (desktop pens); converts tiltX/tiltY when needed. */
+function pointerAngles(e: PointerEvent): Angles {
+	if (e.pointerType !== 'pen') return {};
+	const ev = e as PointerEvent & { altitudeAngle?: number; azimuthAngle?: number };
+	if (typeof ev.altitudeAngle === 'number' && typeof ev.azimuthAngle === 'number') return { altitude: ev.altitudeAngle, azimuth: ev.azimuthAngle };
+	if (!e.tiltX && !e.tiltY) return { altitude: Math.PI / 2 };
+	const tx = Math.tan((e.tiltX * Math.PI) / 180);
+	const ty = Math.tan((e.tiltY * Math.PI) / 180);
+	return { altitude: Math.atan(1 / Math.hypot(tx, ty)), azimuth: Math.atan2(ty, tx) };
 }
 
 function isPalm(t: Touch): boolean {
@@ -295,6 +316,9 @@ export class PdfInkEditor {
 			get scribbleSensitivity() {
 				return settings.scribbleSensitivity;
 			},
+			get followPencilAngle() {
+				return settings.followPencilAngle;
+			},
 			scaleOf: (slot) => this.scaleOf(slot),
 			slotByKey: (key) => this.slotMap.get(key),
 			commit: (change) => this.commit(change),
@@ -315,6 +339,7 @@ export class PdfInkEditor {
 		};
 		this.handlers = {
 			pen: new InkHandler(ctx, 'pen'),
+			pencil: new InkHandler(ctx, 'pencil'),
 			highlighter: new InkHandler(ctx, 'highlighter'),
 			eraser: new EraserHandler(ctx),
 			lasso: new LassoHandler(ctx),
@@ -1622,7 +1647,7 @@ export class PdfInkEditor {
 			e.preventDefault();
 			e.stopPropagation();
 			if (this.active?.source === 'pointer' && this.active.pointerType === 'pen') this.cancelInput();
-			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target);
+			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target, undefined, touchAngles(stylus));
 			return;
 		}
 		// Finger(s). While the Pencil is writing, a resting palm must not scroll.
@@ -1637,7 +1662,7 @@ export class PdfInkEditor {
 		const a = this.active;
 		if (a?.source === 'touch') {
 			for (const t of Array.from(e.changedTouches)) {
-				if (t.identifier === a.id) this.moveInput(t.clientX, t.clientY, pressureCurve(t.force));
+				if (t.identifier === a.id) this.moveInput(t.clientX, t.clientY, pressureCurve(t.force), touchAngles(t));
 			}
 			e.preventDefault();
 			e.stopPropagation();
@@ -1740,7 +1765,7 @@ export class PdfInkEditor {
 		if (this.active || this.prefs.tool === 'text') return;
 		const eraserButton = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
 		const pressure = e.pointerType === 'pen' ? pressureCurve(e.pressure) : 0.5;
-		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined)) return;
+		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined, pointerAngles(e))) return;
 		try {
 			this.scroller.setPointerCapture(e.pointerId);
 		} catch {
@@ -1765,7 +1790,7 @@ export class PdfInkEditor {
 		if (a.source !== 'pointer' || e.pointerId !== a.id) return;
 		const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
 		for (const ev of events.length ? events : [e]) {
-			this.moveInput(ev.clientX, ev.clientY, a.pointerType === 'pen' ? pressureCurve(ev.pressure) : 0.5);
+			this.moveInput(ev.clientX, ev.clientY, a.pointerType === 'pen' ? pressureCurve(ev.pressure) : 0.5, pointerAngles(ev));
 		}
 		e.preventDefault();
 	}
@@ -1828,10 +1853,10 @@ export class PdfInkEditor {
 		this.setZoom(target, p.x, p.y);
 	}
 
-	private toPagePoint(slot: PageSlot, clientX: number, clientY: number, pressure: number): PagePoint {
+	private toPagePoint(slot: PageSlot, clientX: number, clientY: number, pressure: number, angles: Angles = {}): PagePoint {
 		const r = slot.el.getBoundingClientRect();
 		const k = this.scaleOf(slot);
-		return { slot, x: round2((clientX - r.left) / k), y: round2((clientY - r.top) / k), pressure, clientX, clientY };
+		return { slot, x: round2((clientX - r.left) / k), y: round2((clientY - r.top) / k), pressure, clientX, clientY, ...angles };
 	}
 
 	private beginInput(
@@ -1843,6 +1868,7 @@ export class PdfInkEditor {
 		pressure: number,
 		target: EventTarget | null,
 		toolOverride?: ToolId,
+		angles?: Angles,
 	): boolean {
 		if (this.pinch || this.store.isReadOnly) return false;
 		const tool = toolOverride ?? this.effectiveTool;
@@ -1854,7 +1880,7 @@ export class PdfInkEditor {
 		this.palette?.close();
 		this.menu?.close();
 		this.hover = null;
-		const p = this.toPagePoint(slot, clientX, clientY, pressure);
+		const p = this.toPagePoint(slot, clientX, clientY, pressure, angles);
 		this.follow.penAt(clientY);
 		const temporary = !toolOverride && this.temporaryTool !== null;
 		if (temporary) window.clearTimeout(this.temporaryTimer);
@@ -1867,10 +1893,10 @@ export class PdfInkEditor {
 		return true;
 	}
 
-	private moveInput(clientX: number, clientY: number, pressure: number): void {
+	private moveInput(clientX: number, clientY: number, pressure: number, angles?: Angles): void {
 		const a = this.active;
 		if (!a) return;
-		const p = this.toPagePoint(a.slot, clientX, clientY, pressure);
+		const p = this.toPagePoint(a.slot, clientX, clientY, pressure, angles);
 		a.travel += Math.hypot(clientX - a.lastX, clientY - a.lastY);
 		a.lastX = clientX;
 		a.lastY = clientY;

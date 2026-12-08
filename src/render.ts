@@ -2,7 +2,7 @@ import { getStroke, StrokeOptions } from 'perfect-freehand';
 import type { InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
-export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib'>;
+export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt'>;
 
 const PEN_OPTIONS: StrokeOptions = {
 	thinning: 0.55,
@@ -21,9 +21,9 @@ function toPointArray(pts: readonly number[]): number[][] {
 	return out;
 }
 
-/** Strokes drawn as a filled, pressure-sensitive outline (pen handwriting). */
+/** Strokes drawn as a filled, pressure-sensitive outline (pen and pencil handwriting). */
 export function isOutlined(stroke: DrawableStroke): boolean {
-	return stroke.tool === 'pen' && !stroke.shape;
+	return (stroke.tool === 'pen' || stroke.tool === 'pencil') && !stroke.shape;
 }
 
 /** Fountain pen nib held at 45°: thin when moving along the nib edge, thick across it. */
@@ -38,7 +38,7 @@ const FOUNTAIN_OPTIONS: StrokeOptions = {
 };
 
 /** Turns direction + pressure into a per-point width for the fountain nib. */
-function fountainPoints(pts: readonly number[]): number[][] {
+function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE): number[][] {
 	const n = Math.floor(pts.length / 3);
 	const out: number[][] = [];
 	for (let i = 0; i < n; i++) {
@@ -47,17 +47,62 @@ function fountainPoints(pts: readonly number[]): number[][] {
 		const b = Math.min(n - 1, i + 2);
 		const dx = pts[b * 3] - pts[a * 3];
 		const dy = pts[b * 3 + 1] - pts[a * 3 + 1];
-		const across = dx === 0 && dy === 0 ? 0.6 : Math.abs(Math.sin(Math.atan2(dy, dx) - NIB_ANGLE));
+		const across = dx === 0 && dy === 0 ? 0.6 : Math.abs(Math.sin(Math.atan2(dy, dx) - nibAngle));
 		const pressure = pts[i * 3 + 2];
 		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (0.2 + 0.8 * across) * (0.7 + 0.6 * pressure)]);
 	}
 	return out;
 }
 
-/** Outline polygon of a pen stroke (shared with PDF export). */
+const PENCIL_OPTIONS: StrokeOptions = {
+	thinning: 1,
+	smoothing: 0.65,
+	streamline: 0.3,
+	simulatePressure: false,
+	easing: (t) => t,
+};
+
+/** How upright the Pencil was at point i (1 = straight up; missing data = upright). */
+function tiltAt(stroke: DrawableStroke, i: number, n: number): number {
+	const t = stroke.tilt;
+	if (!t?.length) return 1;
+	if (t.length === n) return t[i];
+	return t.reduce((a, b) => a + b, 0) / t.length;
+}
+
+/** Pencil: pressure and tilt set the width (tilted over = up to 3.5× wider, for shading). */
+function pencilPoints(stroke: DrawableStroke): number[][] {
+	const pts = stroke.pts;
+	const n = Math.floor(pts.length / 3);
+	const out: number[][] = [];
+	for (let i = 0; i < n; i++) {
+		const upright = tiltAt(stroke, i, n);
+		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (0.75 + 0.5 * pts[i * 3 + 2]) * (1 + 2.5 * (1 - upright))]);
+	}
+	return out;
+}
+
+/** Pencil opacity: darker held upright, lighter when shading on its side. */
+export function pencilAlpha(stroke: DrawableStroke): number {
+	const n = Math.floor(stroke.pts.length / 3);
+	let sum = 0;
+	for (let i = 0; i < n; i++) sum += tiltAt(stroke, i, n);
+	return 0.5 + 0.38 * (n ? sum / n : 1);
+}
+
+/** Outline polygon of a pen or pencil stroke (shared with PDF export). */
 export function penOutline(stroke: DrawableStroke, complete = true): number[][] {
+	if (stroke.tool === 'pencil') {
+		return getStroke(pencilPoints(stroke), {
+			...PENCIL_OPTIONS,
+			size: stroke.width,
+			last: complete,
+			start: { cap: true, taper: stroke.width * 1.5 },
+			end: { cap: true, taper: complete ? stroke.width * 2 : 0 },
+		});
+	}
 	if (stroke.nib === 'fountain') {
-		return getStroke(fountainPoints(stroke.pts), {
+		return getStroke(fountainPoints(stroke.pts, stroke.nibAngle), {
 			...FOUNTAIN_OPTIONS,
 			size: stroke.width,
 			last: complete,
@@ -144,12 +189,80 @@ function pathFor(stroke: DrawableStroke, complete: boolean): Path2D {
 	return path;
 }
 
+// --- pencil grain -------------------------------------------------------------
+
+const grainSources = new Map<string, HTMLCanvasElement>();
+const grainPatterns = new WeakMap<CanvasRenderingContext2D, Map<string, CanvasPattern>>();
+
+/** A small speckled tile in the pencil's colour. Seeded, so it never flickers between redraws. */
+function grainSource(color: string): HTMLCanvasElement {
+	let tile = grainSources.get(color);
+	if (tile) return tile;
+	const size = 64;
+	tile = document.createElement('canvas');
+	tile.width = tile.height = size;
+	const g = tile.getContext('2d')!;
+	const img = g.createImageData(size, size);
+	const m = /^#?([0-9a-f]{6})$/i.exec(color);
+	const n = m ? parseInt(m[1], 16) : 0x3c3c3c;
+	let seed = 0x2f6b9d;
+	const rand = () => {
+		seed = (seed + 0x6d2b79f5) | 0;
+		let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+		t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+	};
+	for (let i = 0; i < size * size; i++) {
+		const r = rand();
+		img.data[i * 4] = (n >> 16) & 255;
+		img.data[i * 4 + 1] = (n >> 8) & 255;
+		img.data[i * 4 + 2] = n & 255;
+		img.data[i * 4 + 3] = r < 0.16 ? 0 : r < 0.45 ? 110 + rand() * 70 : 190 + rand() * 65;
+	}
+	g.putImageData(img, 0, 0);
+	grainSources.set(color, tile);
+	return tile;
+}
+
+/** Grain fill for pencil strokes, kept at screen-pixel size whatever the zoom. */
+function grainFill(ctx: CanvasRenderingContext2D, color: string): CanvasPattern | string {
+	if (typeof document === 'undefined') return color;
+	let byColor = grainPatterns.get(ctx);
+	if (!byColor) grainPatterns.set(ctx, (byColor = new Map()));
+	let pattern = byColor.get(color);
+	if (!pattern) {
+		pattern = ctx.createPattern(grainSource(color), 'repeat') ?? undefined;
+		if (!pattern) return color;
+		byColor.set(color, pattern);
+	}
+	const t = ctx.getTransform();
+	if (typeof pattern.setTransform === 'function' && t.a && t.d) pattern.setTransform(new DOMMatrix([1 / t.a, 0, 0, 1 / t.d, 0, 0]));
+	return pattern;
+}
+
 /**
  * Draws one stroke. The context's transform must map PDF points to canvas pixels.
  * `complete` = the stroke is finished (its path is cached).
  */
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, complete = true): void {
 	const path = pathFor(stroke, complete);
+	if (stroke.tool === 'pencil') {
+		ctx.save();
+		ctx.globalAlpha *= pencilAlpha(stroke);
+		const fill = grainFill(ctx, stroke.color);
+		if (isOutlined(stroke)) {
+			ctx.fillStyle = fill;
+			ctx.fill(path);
+		} else {
+			ctx.strokeStyle = fill;
+			ctx.lineWidth = stroke.width;
+			ctx.lineCap = 'round';
+			ctx.lineJoin = 'round';
+			ctx.stroke(path);
+		}
+		ctx.restore();
+		return;
+	}
 	if (isOutlined(stroke)) {
 		ctx.fillStyle = stroke.color;
 		ctx.fill(path);

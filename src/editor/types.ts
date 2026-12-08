@@ -41,6 +41,9 @@ export interface PagePoint {
 	pressure: number;
 	clientX: number;
 	clientY: number;
+	/** Apple Pencil / stylus angles in radians, when the device reports them. */
+	altitude?: number;
+	azimuth?: number;
 }
 
 /** Drawing helpers for the live (overlay) canvas. */
@@ -62,6 +65,8 @@ export interface EditorContext {
 	/** Scribbling back and forth over ink with the pen erases it. */
 	readonly scribbleErase: boolean;
 	readonly scribbleSensitivity: ScribbleSensitivity;
+	/** Fountain nib takes its angle from the Pencil's azimuth. */
+	readonly followPencilAngle: boolean;
 	scaleOf(slot: PageSlot): number;
 	slotByKey(key: string): PageSlot | undefined;
 	/** Apply a change, record it for undo, redraw and save. */

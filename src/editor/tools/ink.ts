@@ -12,11 +12,20 @@ interface LiveStroke {
 	pts: number[];
 	shape?: ShapeKind;
 	nib?: 'fountain';
+	nibAngle?: number;
+	tilt?: number[];
+}
+
+/** How upright the Pencil is: 0 = lying flat, 1 = straight up. */
+function upright(p: PagePoint): number {
+	return Math.round(Math.max(0, Math.min(1, (p.altitude ?? Math.PI / 2) / (Math.PI / 2))) * 100) / 100;
 }
 
 /** Pen and highlighter. Hold the Pencil still at the end of a stroke to snap it to a shape. */
 export class InkHandler implements ToolHandler {
 	private live: LiveStroke | null = null;
+	/** Running (doubled-angle) average of the Pencil's azimuth, for the fountain nib. */
+	private az = { c: 0, s: 0, w: 0 };
 
 	constructor(private readonly ctx: EditorContext, private readonly tool: InkTool) {}
 
@@ -30,6 +39,9 @@ export class InkHandler implements ToolHandler {
 			pts: [p.x, p.y, p.pressure],
 		};
 		if (this.tool === 'pen' && style.nib === 'fountain') this.live.nib = 'fountain';
+		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
+		this.az = { c: 0, s: 0, w: 0 };
+		this.trackAngle(p);
 		this.ctx.requestLive();
 	}
 
@@ -49,7 +61,27 @@ export class InkHandler implements ToolHandler {
 		const minDist = 0.4 / this.ctx.scaleOf(live.slot);
 		if (Math.hypot(p.x - live.pts[n - 3], p.y - live.pts[n - 2]) < minDist) return;
 		live.pts.push(p.x, p.y, p.pressure);
+		live.tilt?.push(upright(p));
+		this.trackAngle(p);
 		this.ctx.requestLive();
+	}
+
+	/**
+	 * Fountain nib follows the Pencil: the nib edge sits across the barrel.
+	 * Axis average (angles doubled), weighted by tilt since an upright Pencil's azimuth is noise.
+	 */
+	private trackAngle(p: PagePoint): void {
+		const live = this.live;
+		if (!live?.nib || !this.ctx.followPencilAngle || p.azimuth === undefined) return;
+		const w = 1 - upright(p);
+		if (w < 0.05) return;
+		this.az.c += w * Math.cos(2 * p.azimuth);
+		this.az.s += w * Math.sin(2 * p.azimuth);
+		this.az.w += w;
+		if (this.az.w < 0.3) return;
+		let edge = Math.atan2(this.az.s, this.az.c) / 2 + Math.PI / 2;
+		if (edge > Math.PI / 2) edge -= Math.PI;
+		live.nibAngle = Math.round(edge * 100) / 100;
 	}
 
 	hold(): void {
@@ -59,6 +91,7 @@ export class InkHandler implements ToolHandler {
 		if (!shape) return;
 		live.pts = shape.pts;
 		live.shape = shape.kind;
+		live.tilt = undefined;
 		this.ctx.requestLive();
 	}
 
@@ -76,7 +109,11 @@ export class InkHandler implements ToolHandler {
 			pts: live.pts,
 		};
 		if (live.shape) stroke.shape = live.shape;
-		else if (live.nib) stroke.nib = live.nib;
+		else if (live.nib) {
+			stroke.nib = live.nib;
+			if (live.nibAngle !== undefined) stroke.nibAngle = live.nibAngle;
+		}
+		if (live.tilt && live.tilt.length === live.pts.length / 3) stroke.tilt = live.tilt;
 		this.ctx.commit({ addStrokes: [{ page: live.slot.key, stroke }] });
 		this.ctx.requestLive();
 	}

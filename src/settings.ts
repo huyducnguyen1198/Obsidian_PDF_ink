@@ -165,6 +165,17 @@ export class PdfInkSettingTab extends PluginSettingTab {
 					}),
 			);
 
+		new Setting(containerEl).setName('Pens').setHeading();
+		new Setting(containerEl)
+			.setName('Fountain nib follows the Pencil\'s angle')
+			.setDesc('Turn your hand and the thick and thin strokes turn with it, like a real nib. Off: the nib stays at 45°. (The Pencil tool always shades when you tilt it.)')
+			.addToggle((t) =>
+				t.setValue(settings.gestures.followPencilAngle).onChange(async (value) => {
+					settings.gestures.followPencilAngle = value;
+					await save();
+				}),
+			);
+
 		new Setting(containerEl).setName('Display').setHeading();
 		new Setting(containerEl)
 			.setName('Hide the title bar')

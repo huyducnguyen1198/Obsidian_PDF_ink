@@ -56,6 +56,8 @@ export class EraserHandler implements ToolHandler {
 			for (const r of doc.removeByIds(new Set([s.id]))) this.forget(r);
 			pieces.forEach((pts, j) => {
 				const piece = { ...s, id: newId(), pts };
+				// Pencil pieces keep the stroke's average shading.
+				if (s.tilt?.length) piece.tilt = new Array(pts.length / 3).fill(Math.round((s.tilt.reduce((a, b) => a + b, 0) / s.tilt.length) * 100) / 100);
 				doc.add(key, piece, found.index + j);
 				this.added.set(piece.id, { page: key, stroke: piece, index: found.index + j });
 			});

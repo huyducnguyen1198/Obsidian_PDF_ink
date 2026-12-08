@@ -201,7 +201,10 @@ export class LassoHandler implements ToolHandler {
 			});
 		};
 		const { strokes } = this.selected();
-		const tool: InkTool = strokes.some((s) => s.tool === 'pen') ? 'pen' : 'highlighter';
+		// Recolour with the palette of whichever tool most of the selection was drawn with.
+		const counts = new Map<InkTool, number>();
+		for (const s of strokes) counts.set(s.tool, (counts.get(s.tool) ?? 0) + 1);
+		const tool: InkTool = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'pen';
 		for (const color of PALETTES[tool]) {
 			const sw = bar.createEl('button', { cls: 'pdf-ink-swatch', attr: { 'aria-label': `Recolour ${color}`, type: 'button' } });
 			sw.style.setProperty('--swatch', color);

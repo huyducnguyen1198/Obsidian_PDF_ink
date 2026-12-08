@@ -269,6 +269,10 @@ from a newer format version is never written.
 - **v0.4 (done):** triple-tap one-shot eraser (taps held back 0.45 s so dots still
   work), fountain nib (direction-dependent width at a 45° nib + pressure + tapered ends),
   scribble detection tuned on real samples (minimum on-screen stroke length).
+- **v0.5 (done):** Apple Pencil angles: azimuth sets the fountain nib (tilt-weighted axial
+  mean per stroke → `nibAngle`), altitude drives a new Pencil tool (per-point `tilt`:
+  width up to 3.5×, lighter, seeded graphite grain). Pencil double-tap, squeeze and
+  barrel roll remain unavailable to plugins.
 - **Next:** text boxes, images and stickers, ruler, ink in embeds, tiled rendering for
   sharp deep zoom.
 - **Research:** handwriting search through an opt-in OCR service.

@@ -17,7 +17,9 @@ other devices along with the rest of your vault.
 
 **Writing**
 - ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored.
-- 🖊️ **Pen** with pressure (**ballpoint** or **fountain** nib with thick-and-thin strokes), 🖍️ **highlighter** that sits under your writing
+- 🖊️ **Pen** with pressure: **ballpoint**, or **fountain** with thick-and-thin strokes that turn with the angle you hold the Pencil at
+- ✏️ **Pencil** with a graphite grain: hold it upright for fine lines, tilt it over to shade
+- 🖍️ **Highlighter** that sits under your writing
 - 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
 - ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools (tuned on real iPad handwriting so normal writing isn't mistaken for a scribble)
@@ -88,7 +90,8 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 | Erase without switching | **Scribble** back and forth over it with the pen. Too hard or too easy? ✋ → Scribble sensitivity, or ⋯ → **Practise scribble to erase** |
 | Keep tools near your hand | **↕** on the toolbar → follow palette. Its ⚙ sets the side, when it starts moving and how high/low it goes |
 | Very thin (or thick) lines | Drag the width slider next to the size dots |
-| Fountain pen | Pen → **Fountain** (next to Ball) |
+| Fountain pen | Pen → **Fountain** (next to Ball). Turn your hand to move the thick and thin strokes |
+| Shade like a pencil | Pencil tool ✏️ → tilt the Apple Pencil over |
 | New notebook | iPad: **+** → **New note**. Anywhere: ribbon 📓, command "New notebook (PDF)", or right-click a folder |
 | Go back to the pen | Tap the eraser, lasso or laser button **again** |
 | Straight line, circle, box | Draw it, then **keep the Pencil still** for a moment at the end |
@@ -130,6 +133,7 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
 - [x] **v0.3:** new notebooks from **New note** on iPad · follow palette · width slider down to 0.1 pt ·
   easier scribble to erase with a practice pad · hidden title bar
 - [x] **v0.4:** triple-tap eraser · fountain pen · scribble detection tuned on real handwriting
+- [x] **v0.5:** Pencil tool (tilt to shade) · fountain nib follows the Pencil's angle
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

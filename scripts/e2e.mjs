@@ -62,7 +62,10 @@ async function pencil(i, pts, { holdEnd = 0 } = {}) {
 			const r = pageEl.getBoundingClientRect();
 			const s = r.width / 595;
 			const target = pageEl.querySelector('canvas') ?? pageEl;
-			const t = ([x, y, f = 0.5]) => ({ identifier: 9, clientX: r.left + x * s, clientY: r.top + y * s, force: f, touchType: 'stylus', target });
+			const t = ([x, y, f = 0.5, altitude, azimuth]) => ({
+				identifier: 9, clientX: r.left + x * s, clientY: r.top + y * s, force: f, touchType: 'stylus', target,
+				...(altitude !== undefined ? { altitudeAngle: altitude, azimuthAngle: azimuth ?? 0 } : {}),
+			});
 			const fire = (type, p) => {
 				const ev = new Event(type, { bubbles: true, cancelable: true });
 				Object.defineProperty(ev, 'changedTouches', { value: [t(p)] });
@@ -423,6 +426,33 @@ try {
 	await pencil(0, cursive.map(([x, y, q]) => [x, y + 40, q]));
 	await settle();
 	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v4-fountain-vs-ball.png` });
+
+	// --- v0.5: Pencil tool shades with tilt; fountain nib follows the Pencil's angle
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await tool('Pencil');
+	check((await currentTool()) === 'pencil', 'Pencil tool is on the toolbar');
+	// start upright, lean over towards the end (shading)
+	const shade = Array.from({ length: 40 }, (_, j) => [90 + j * 6, 140 + Math.sin(j / 3) * 4, 0.5, Math.PI / 2 - (j / 39) * (Math.PI / 2 - 0.35), 0.8]);
+	await pencil(0, shade);
+	await settle();
+	const pencilStroke = (await allStrokes()).find((x) => x.tool === 'pencil');
+	check(!!pencilStroke && pencilStroke.tilt?.length === pencilStroke.pts.length / 3, 'pencil strokes keep how upright the Pencil was at every point');
+	check(!!pencilStroke && Math.max(...pencilStroke.tilt) >= 0.95 && Math.min(...pencilStroke.tilt) <= 0.3, 'from upright (1.0) to tilted (~0.2)');
+	await tool('Pen');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await pencil(0, Array.from({ length: 30 }, (_, j) => [100 + j * 5, 120 + Math.sin(j / 2) * 6, 0.5, 0.6, 0.3]));
+	await settle();
+	const nibbed = (await allStrokes()).filter((x) => x.nib === 'fountain').pop();
+	const expected = 0.3 + Math.PI / 2 - Math.PI; // nib edge across the barrel, folded into (-90°, 90°]
+	check(!!nibbed && Math.abs(nibbed.nibAngle - expected) < 0.05, `fountain nib follows the Pencil's direction (nib ${nibbed?.nibAngle} ≈ ${expected.toFixed(2)})`);
+	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	for (let z = 0; z < 2; z++) await page.locator('.pdf-ink-toolbar button[aria-label="Zoom in"]').click();
+	await page.waitForTimeout(500);
+	await page.evaluate(() => { const sc = document.querySelector('.pdf-ink-scroller'); const k = document.querySelector('.pdf-ink-page').getBoundingClientRect().width / 595; sc.scrollTop = 80 * k; sc.scrollLeft = 60 * k; });
+	await page.waitForTimeout(600);
+	await page.screenshot({ path: `${shots}/v5-pencil.png` });
+	await page.locator('.pdf-ink-toolbar button[aria-label="Fit width"]').click();
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {

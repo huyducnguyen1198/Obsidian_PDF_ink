@@ -12,7 +12,7 @@
  *                   the PDF file is never modified)
  */
 
-export type InkTool = 'pen' | 'highlighter';
+export type InkTool = 'pen' | 'pencil' | 'highlighter';
 export type ShapeKind = 'line' | 'rect' | 'ellipse' | 'triangle' | 'polygon';
 
 export interface InkStroke {
@@ -31,6 +31,10 @@ export interface InkStroke {
 	shape?: ShapeKind;
 	/** Pen nib: "fountain" = calligraphic thick/thin strokes. Absent = ballpoint. */
 	nib?: 'fountain';
+	/** Fountain nib edge angle in radians (from the Pencil's azimuth). Absent = 45°. */
+	nibAngle?: number;
+	/** Pencil only: how upright the Pencil was at each point, 0 (flat) … 1 (upright). */
+	tilt?: number[];
 }
 
 export type PageTemplate = 'blank' | 'lined' | 'grid' | 'dotted';
@@ -318,6 +322,8 @@ function canonicalStroke(s: InkStroke): InkStroke {
 	const out: InkStroke = { id: s.id, tool: s.tool, color: s.color, width: s.width, t: s.t, pts: s.pts };
 	if (s.shape) out.shape = s.shape;
 	if (s.nib) out.nib = s.nib;
+	if (typeof s.nibAngle === 'number') out.nibAngle = s.nibAngle;
+	if (s.tilt) out.tilt = s.tilt;
 	return out;
 }
 
@@ -380,7 +386,7 @@ export function parseInk(text: string): InkData {
 			if (!s.pts.every(isFiniteNumber)) continue;
 			const stroke: InkStroke = {
 				id: s.id,
-				tool: s.tool === 'highlighter' ? 'highlighter' : 'pen',
+				tool: s.tool === 'highlighter' || s.tool === 'pencil' ? s.tool : 'pen',
 				color: typeof s.color === 'string' ? s.color : '#000000',
 				width: isFiniteNumber(s.width) && s.width > 0 ? s.width : 1.5,
 				t: isFiniteNumber(s.t) ? s.t : 0,
@@ -388,6 +394,8 @@ export function parseInk(text: string): InkData {
 			};
 			if (s.shape && SHAPES.includes(s.shape)) stroke.shape = s.shape;
 			if (s.nib === 'fountain') stroke.nib = 'fountain';
+			if (isFiniteNumber(s.nibAngle)) stroke.nibAngle = s.nibAngle;
+			if (Array.isArray(s.tilt) && s.tilt.length === stroke.pts.length / 3 && s.tilt.every(isFiniteNumber)) stroke.tilt = s.tilt;
 			list.push(stroke);
 		}
 		if (list.length) strokes.set(key, list);

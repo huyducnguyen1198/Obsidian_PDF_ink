@@ -61,7 +61,7 @@ class LocalStorageText implements TextStorage {
 }
 
 const ICONS: Record<string, string> = {
-	'pen-line': '✎', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
+	'pen-line': '✎', pencil: '✏', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
 	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔', lasso: '◌', zap: 'ϟ', 'text-cursor': 'I',
 	'panel-left': '▤', 'file-plus-2': '⊕', hand: '✋', copy: '⧉', 'trash-2': '🗑', check: '✓',
 	'move-vertical': '↕', 'more-horizontal': '⋯', 'settings-2': '⚙', 'pencil-line': '✎', 'panel-top-open': '▔', 'panel-top-close': '▔',
@@ -76,7 +76,7 @@ async function main() {
 	const settings: EditorSettings = {
 		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, tripleTapEraser: true, eraserTapCount: 3, holdShapes: true, scribbleErase: true,
 		scribbleSensitivity: 'normal', followPalette: false, followSide: 'left', followDistance: 120, followTop: 4, followBottom: 96,
-		hideTitleBar: true,
+		hideTitleBar: true, followPencilAngle: true,
 	};
 	const samples: unknown[] = [];
 	const openPad = () => {

@@ -22,7 +22,7 @@ import {
 } from 'pdf-lib';
 import type { InkStroke } from './model';
 import type { PageEntry } from './pages';
-import { isOutlined, penOutline, traceOutline, tracePolyline } from './render';
+import { isOutlined, pencilAlpha, penOutline, traceOutline, tracePolyline } from './render';
 import { templateMarks } from './templates';
 
 export interface ExportInput {
@@ -158,7 +158,23 @@ export async function exportAnnotatedPdf(input: ExportInput): Promise<Uint8Array
 			for (const s of highlights) ops.push(...strokeOps(s));
 			ops.push(popGraphicsState());
 		}
-		for (const s of strokes) if (s.tool !== 'highlighter') ops.push(...strokeOps(s));
+		const alphaNames = new Map<number, ReturnType<typeof page.node.newExtGState>>();
+		for (const s of strokes) {
+			if (s.tool === 'highlighter') continue;
+			if (s.tool !== 'pencil') {
+				ops.push(...strokeOps(s));
+				continue;
+			}
+			// Pencil: same opacity as on screen (the grain itself isn't exported).
+			const alpha = Math.round(pencilAlpha(s) * 20) / 20;
+			let name = alphaNames.get(alpha);
+			if (!name) {
+				const ref = doc.context.register(doc.context.obj({ Type: 'ExtGState', ca: alpha, CA: alpha }));
+				name = page.node.newExtGState(`PdfInkAlpha${Math.round(alpha * 100)}`, ref);
+				alphaNames.set(alpha, name);
+			}
+			ops.push(pushGraphicsState(), setGraphicsState(name), ...strokeOps(s), popGraphicsState());
+		}
 		ops.push(popGraphicsState());
 		page.pushOperators(...ops);
 	}

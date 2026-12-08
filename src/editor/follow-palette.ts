@@ -41,7 +41,7 @@ export class FollowPalette {
 		private readonly settings: () => FollowSettings,
 	) {
 		this.el = stage.createDiv({ cls: 'pdf-ink-follow' });
-		this.tools = new ToolButtons(this.el.createDiv({ cls: 'pdf-ink-follow-group' }), icon, actions, ['pen', 'highlighter', 'eraser', 'lasso']);
+		this.tools = new ToolButtons(this.el.createDiv({ cls: 'pdf-ink-follow-group' }), icon, actions, ['pen', 'pencil', 'highlighter', 'eraser', 'lasso']);
 		this.colors = this.el.createDiv({ cls: 'pdf-ink-follow-group pdf-ink-follow-colors' });
 		const edit = this.el.createDiv({ cls: 'pdf-ink-follow-group' });
 		this.undoBtn = iconButton(edit, icon, 'undo-2', 'Undo', () => actions.undo());

@@ -85,7 +85,9 @@ flat list of `x, y, pressure` triples. Format v2 (PDF Ink 0.2) adds:
   `after` is the PDF page it follows (`"0"` means before page 1).
 - page keys `"+<id>"` in `"pages"` for ink on those added pages;
 - an optional `"shape"` on a stroke (`line`, `rect`, `ellipse`, `triangle`,
-  `polygon`), drawn as a constant-width line.
+  `polygon`), drawn as a constant-width line;
+- `"nib": "fountain"` (+ optional `"nibAngle"` in radians, from the Pencil's azimuth),
+  and `"tool": "pencil"` with an optional `"tilt"` array (0 flat … 1 upright, one per point).
 
 v0.2 reads v1 files and upgrades them on the next save. v0.1 opens v2 files
 read-only, so it never overwrites them. Full description in
