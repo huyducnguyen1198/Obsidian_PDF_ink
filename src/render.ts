@@ -2,7 +2,7 @@ import { getStroke, StrokeOptions } from 'perfect-freehand';
 import type { InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
-export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape'>;
+export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib'>;
 
 const PEN_OPTIONS: StrokeOptions = {
 	thinning: 0.55,
@@ -26,8 +26,45 @@ export function isOutlined(stroke: DrawableStroke): boolean {
 	return stroke.tool === 'pen' && !stroke.shape;
 }
 
+/** Fountain pen nib held at 45°: thin when moving along the nib edge, thick across it. */
+const NIB_ANGLE = -Math.PI / 4;
+
+const FOUNTAIN_OPTIONS: StrokeOptions = {
+	thinning: 1,
+	smoothing: 0.6,
+	streamline: 0.35,
+	simulatePressure: false,
+	easing: (t) => t,
+};
+
+/** Turns direction + pressure into a per-point width for the fountain nib. */
+function fountainPoints(pts: readonly number[]): number[][] {
+	const n = Math.floor(pts.length / 3);
+	const out: number[][] = [];
+	for (let i = 0; i < n; i++) {
+		// Direction over a small window, so jitter doesn't flicker the width.
+		const a = Math.max(0, i - 2);
+		const b = Math.min(n - 1, i + 2);
+		const dx = pts[b * 3] - pts[a * 3];
+		const dy = pts[b * 3 + 1] - pts[a * 3 + 1];
+		const across = dx === 0 && dy === 0 ? 0.6 : Math.abs(Math.sin(Math.atan2(dy, dx) - NIB_ANGLE));
+		const pressure = pts[i * 3 + 2];
+		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (0.2 + 0.8 * across) * (0.7 + 0.6 * pressure)]);
+	}
+	return out;
+}
+
 /** Outline polygon of a pen stroke (shared with PDF export). */
 export function penOutline(stroke: DrawableStroke, complete = true): number[][] {
+	if (stroke.nib === 'fountain') {
+		return getStroke(fountainPoints(stroke.pts), {
+			...FOUNTAIN_OPTIONS,
+			size: stroke.width,
+			last: complete,
+			start: { cap: true, taper: stroke.width * 3 },
+			end: { cap: true, taper: complete ? stroke.width * 5 : 0 },
+		});
+	}
 	return getStroke(toPointArray(stroke.pts), { ...PEN_OPTIONS, size: stroke.width, last: complete });
 }
 

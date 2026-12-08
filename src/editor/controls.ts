@@ -1,5 +1,5 @@
 import type { InkTool } from '../model';
-import { EraserMode, formatWidth, isInkTool, PALETTES, sliderFromWidth, TOOL_IDS, TOOL_INFO, ToolId, ToolPrefs, widthFromSlider, WIDTHS } from '../prefs';
+import { EraserMode, formatWidth, isInkTool, Nib, PALETTES, sliderFromWidth, TOOL_IDS, TOOL_INFO, ToolId, ToolPrefs, widthFromSlider, WIDTHS } from '../prefs';
 
 export type IconFn = (el: HTMLElement, name: string) => void;
 
@@ -8,6 +8,7 @@ export interface StyleActions {
 	setColor(color: string): void;
 	/** `done` is false while a slider is being dragged. */
 	setWidth(width: number, done: boolean): void;
+	setNib?(nib: Nib): void;
 	setEraserMode(mode: EraserMode): void;
 }
 
@@ -51,6 +52,7 @@ export class StyleControls {
 	private slider: HTMLInputElement | null = null;
 	private widthLabel: HTMLElement | null = null;
 	private modeButtons = new Map<EraserMode, HTMLElement>();
+	private nibButtons = new Map<Nib, HTMLElement>();
 
 	constructor(readonly el: HTMLElement, private readonly actions: StyleActions) {}
 
@@ -58,6 +60,7 @@ export class StyleControls {
 		if (prefs.tool !== this.tool) this.build(prefs.tool);
 		if (isInkTool(prefs.tool)) this.updateInk(prefs, prefs.tool);
 		for (const [mode, b] of this.modeButtons) b.toggleClass('is-active', mode === prefs.eraserMode);
+		for (const [nib, b] of this.nibButtons) b.toggleClass('is-active', nib === (prefs.pen.nib ?? 'ball'));
 	}
 
 	private build(tool: ToolId): void {
@@ -68,6 +71,7 @@ export class StyleControls {
 		this.slider = null;
 		this.widthLabel = null;
 		this.modeButtons.clear();
+		this.nibButtons.clear();
 		this.customSwatch = null;
 		this.customInput = null;
 		this.tool = tool;
@@ -86,6 +90,18 @@ export class StyleControls {
 			return;
 		}
 		if (!isInkTool(tool)) return;
+
+		if (tool === 'pen' && this.actions.setNib) {
+			const nibs = g.createDiv({ cls: 'pdf-ink-nibs' });
+			for (const [nib, label, title] of [['ball', 'Ball', 'Ballpoint pen'], ['fountain', 'Fountain', 'Fountain pen: thick and thin strokes']] as const) {
+				const b = nibs.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button', 'aria-label': title } });
+				b.addEventListener('click', (e) => {
+					e.preventDefault();
+					this.actions.setNib?.(nib);
+				});
+				this.nibButtons.set(nib, b);
+			}
+		}
 
 		for (const color of PALETTES[tool]) {
 			const sw = g.createEl('button', { cls: 'pdf-ink-swatch', attr: { 'aria-label': color, type: 'button' } });

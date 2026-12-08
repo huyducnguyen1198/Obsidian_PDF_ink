@@ -11,6 +11,7 @@ interface LiveStroke {
 	width: number;
 	pts: number[];
 	shape?: ShapeKind;
+	nib?: 'fountain';
 }
 
 /** Pen and highlighter. Hold the Pencil still at the end of a stroke to snap it to a shape. */
@@ -28,6 +29,7 @@ export class InkHandler implements ToolHandler {
 			width: style.width,
 			pts: [p.x, p.y, p.pressure],
 		};
+		if (this.tool === 'pen' && style.nib === 'fountain') this.live.nib = 'fountain';
 		this.ctx.requestLive();
 	}
 
@@ -74,6 +76,7 @@ export class InkHandler implements ToolHandler {
 			pts: live.pts,
 		};
 		if (live.shape) stroke.shape = live.shape;
+		else if (live.nib) stroke.nib = live.nib;
 		this.ctx.commit({ addStrokes: [{ page: live.slot.key, stroke }] });
 		this.ctx.requestLive();
 	}
@@ -84,7 +87,8 @@ export class InkHandler implements ToolHandler {
 	 * scribbling near the end of a long line leaves the line alone.
 	 */
 	private scribbleErase(live: LiveStroke): boolean {
-		if (!isScribble(live.pts, this.ctx.scribbleSensitivity)) return false;
+		// Measured in screen pixels, so it behaves the same at any zoom.
+		if (!isScribble(live.pts, this.ctx.scribbleSensitivity, this.ctx.scaleOf(live.slot))) return false;
 		const reach = Math.max(live.width, 2);
 		const p = live.pts;
 		let minX = Infinity;

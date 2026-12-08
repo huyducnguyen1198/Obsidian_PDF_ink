@@ -898,3 +898,10 @@
 	height: 30px !important;
 	padding: 0 10px !important;
 }
+
+/* pen nib switch (Ball / Fountain) */
+.pdf-ink-nibs {
+	display: flex;
+	gap: 4px;
+	margin-right: 6px;
+}

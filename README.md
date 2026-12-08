@@ -17,10 +17,11 @@ other devices along with the rest of your vault.
 
 **Writing**
 - ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored.
-- 🖊️ **Pen** with pressure, 🖍️ **highlighter** that sits under your writing
+- 🖊️ **Pen** with pressure (**ballpoint** or **fountain** nib with thick-and-thin strokes), 🖍️ **highlighter** that sits under your writing
 - 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
-- ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools
+- ✍️ **Scribble to erase:** scribble back and forth over writing with the pen; no need to switch tools (tuned on real iPad handwriting so normal writing isn't mistaken for a scribble)
+- 👆 **Triple-tap → eraser:** tap the Pencil three times on one spot, erase, lift, and you're back to your pen
 - 📐 **Hold to snap shapes:** pause at the end of a line, circle, box or triangle and it straightens out
 - ➰ **Lasso:** circle strokes to move, resize, recolour, duplicate or delete them
 - 🔴 **Laser pointer** for presenting (never saved)
@@ -83,9 +84,11 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 |---|---|
 | Write / scroll | Apple Pencil writes, one finger scrolls |
 | Switch tools fast | **Hold the Pencil still** on the page → tool palette at the tip |
+| Erase one thing quickly | **Tap the Pencil 3× on one spot** → the next stroke erases → lift → back to your pen |
 | Erase without switching | **Scribble** back and forth over it with the pen. Too hard or too easy? ✋ → Scribble sensitivity, or ⋯ → **Practise scribble to erase** |
 | Keep tools near your hand | **↕** on the toolbar → follow palette. Its ⚙ sets the side, when it starts moving and how high/low it goes |
 | Very thin (or thick) lines | Drag the width slider next to the size dots |
+| Fountain pen | Pen → **Fountain** (next to Ball) |
 | New notebook | iPad: **+** → **New note**. Anywhere: ribbon 📓, command "New notebook (PDF)", or right-click a folder |
 | Go back to the pen | Tap the eraser, lasso or laser button **again** |
 | Straight line, circle, box | Draw it, then **keep the Pencil still** for a moment at the end |
@@ -126,6 +129,7 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
   shapes · laser · tool palette · select and highlight PDF text · links · export annotated PDF
 - [x] **v0.3:** new notebooks from **New note** on iPad · follow palette · width slider down to 0.1 pt ·
   easier scribble to erase with a practice pad · hidden title bar
+- [x] **v0.4:** triple-tap eraser · fountain pen · scribble detection tuned on real handwriting
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

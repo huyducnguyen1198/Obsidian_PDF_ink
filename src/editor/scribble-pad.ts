@@ -8,6 +8,10 @@ export interface ScribbleSample {
 	detected: Record<ScribbleSensitivity, boolean>;
 	legs: number;
 	alternation: number;
+	/** Average back-and-forth stroke length in px. */
+	legLength: number;
+	/** How long the stroke took (for speed-based tuning). */
+	durationMs: number;
 	pts: number[];
 }
 
@@ -32,6 +36,7 @@ export class ScribblePad {
 	private mode: ScribbleSample['label'] = 'scribble';
 	private strokes: { pts: number[]; ok: boolean }[] = [];
 	private current: number[] | null = null;
+	private startedAt = 0;
 	private dpr = 1;
 
 	constructor(parent: HTMLElement, private readonly host: ScribblePadHost) {
@@ -104,6 +109,7 @@ export class ScribblePad {
 			if (e.pointerType === 'mouse' && e.button !== 0) return;
 			c.setPointerCapture(e.pointerId);
 			this.current = point(e);
+			this.startedAt = performance.now();
 			e.preventDefault();
 		});
 		c.addEventListener('pointermove', (e) => {
@@ -145,6 +151,7 @@ export class ScribblePad {
 			text:
 				`${analysis.legs} strokes ${analysis.axis} (need ${SCRIBBLE_LEVELS[level].legs}) · ` +
 				`turns alternate ${Math.round(analysis.alternation * 100)}% (need ${Math.round(SCRIBBLE_LEVELS[level].alternation * 100)}%) · ` +
+				`stroke length ${analysis.legLength} px (need ${SCRIBBLE_LEVELS[level].minLeg}) · ` +
 				LEVELS.map((l) => `${LABELS[l]} ${detected[l] ? '✓' : '✗'}`).join('  '),
 		});
 		this.results.scrollTop = this.results.scrollHeight;
@@ -155,6 +162,8 @@ export class ScribblePad {
 			detected,
 			legs: analysis.legs,
 			alternation: analysis.alternation,
+			legLength: analysis.legLength,
+			durationMs: Math.round(performance.now() - this.startedAt),
 			pts: pts.map((v) => Math.round(v * 10) / 10),
 		});
 	}

@@ -266,6 +266,9 @@ from a newer format version is never written.
   (tool strip tracking the pen's height, with move distance and top/bottom limits),
   continuous stroke width (0.1–8 pt pen), scribble to erase in any direction with
   sensitivity levels, a coverage rule and a practice pad, and a hidden title bar with a ⋯ menu.
+- **v0.4 (done):** triple-tap one-shot eraser (taps held back 0.45 s so dots still
+  work), fountain nib (direction-dependent width at a 45° nib + pressure + tapered ends),
+  scribble detection tuned on real samples (minimum on-screen stroke length).
 - **Next:** text boxes, images and stickers, ruler, ink in embeds, tiled rendering for
   sharp deep zoom.
 - **Research:** handwriting search through an opt-in OCR service.

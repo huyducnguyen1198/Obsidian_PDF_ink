@@ -155,7 +155,7 @@ try {
 
 	// Gestures menu, text selection, adding a page, export.
 	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
-	check((await page.locator('.pdf-ink-gesture-menu input').count()) === 5, 'Gestures menu opens with 5 switches');
+	check((await page.locator('.pdf-ink-gesture-menu input').count()) === 6, 'Gestures menu opens with 6 switches (incl. triple-tap)');
 	await page.keyboard.press('Escape');
 	await page.locator('.pdf-ink-toolbar button[aria-label^="Select text"]').click();
 	const spans = await page.waitForSelector('.pdf-ink-page .textLayer span', { timeout: 10000 }).then(() => true).catch(() => false);

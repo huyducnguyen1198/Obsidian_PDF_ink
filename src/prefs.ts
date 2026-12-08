@@ -5,10 +5,14 @@ export type EraserMode = 'stroke' | 'partial';
 
 export const TOOL_IDS: ToolId[] = ['pen', 'highlighter', 'eraser', 'lasso', 'laser', 'text'];
 
+export type Nib = 'ball' | 'fountain';
+
 export interface ToolStyle {
 	color: string;
 	/** Stroke width in PDF points. */
 	width: number;
+	/** Pen only: ballpoint or fountain pen. */
+	nib?: Nib;
 }
 
 /** Last-used tool state; persisted in the plugin's data.json. */
@@ -70,7 +74,7 @@ export const TOOL_INFO: Record<ToolId, { icon: string; label: string }> = {
 export const DEFAULT_PREFS: ToolPrefs = {
 	tool: 'pen',
 	prevTool: 'pen',
-	pen: { color: PALETTES.pen[0], width: WIDTHS.pen[1] },
+	pen: { color: PALETTES.pen[0], width: WIDTHS.pen[1], nib: 'ball' },
 	highlighter: { color: PALETTES.highlighter[0], width: WIDTHS.highlighter[1] },
 	customColor: { pen: '#7b3fe4', highlighter: '#ffb86b' },
 	eraserMode: 'stroke',
@@ -93,7 +97,9 @@ export function clonePrefs(p: Partial<ToolPrefs> | undefined): ToolPrefs {
 			// v0.2 presets were pen [1.0, 1.6, 2.6] / highlighter [8, 13, 20].
 			width = (t === 'pen' ? [1.0, 1.6, 2.6] : [8, 13, 20])[raw.size] ?? width;
 		}
-		return { color: typeof raw.color === 'string' ? raw.color : d[t].color, width: Math.min(hi, Math.max(lo, width)) };
+		const out: ToolStyle = { color: typeof raw.color === 'string' ? raw.color : d[t].color, width: Math.min(hi, Math.max(lo, width)) };
+		if (t === 'pen') out.nib = raw.nib === 'fountain' ? 'fountain' : 'ball';
+		return out;
 	};
 	return {
 		tool: tool(p?.tool),

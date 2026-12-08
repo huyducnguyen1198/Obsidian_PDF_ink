@@ -324,7 +324,8 @@ try {
 	await pencil(0, line(140, 745, 220, 745));
 	await settle();
 	const beforeVertical = await count();
-	await pencil(0, densify(Array.from({ length: 9 }, (_, j) => [130 + j * 12, j % 2 ? 757 : 733]), 10));
+	// a real-sized up-and-down scribble (~100 px tall on screen, like the ones drawn on the iPad)
+	await pencil(0, densify(Array.from({ length: 9 }, (_, j) => [130 + j * 12, j % 2 ? 785 : 705]), 10));
 	await settle();
 	check((await count()) === beforeVertical - 1, 'an up-and-down scribble erases too');
 
@@ -367,6 +368,45 @@ try {
 	check((await page.evaluate(() => window.__ink.samples.length)) === 1, 'practice strokes are kept for tuning');
 	await page.screenshot({ path: `${shots}/v3-2-pad.png` });
 	await page.locator('.pdf-ink-harness-overlay button', { hasText: 'Close' }).click();
+
+	// --- v0.4: triple-tap one-shot eraser, dots still work, fountain pen
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await tool('Pen');
+	const tapCount = await count();
+	await pencil(0, [[480, 300, 0.5]]);
+	await page.waitForTimeout(600); // a tap waits briefly in case it's a triple-tap
+	await settle();
+	check((await count()) === tapCount + 1, 'a single Pencil tap still leaves a dot');
+	await pencil(0, [[500, 300, 0.5]]);
+	await pencil(0, [[501, 300, 0.5]]);
+	await page.waitForTimeout(600);
+	await settle();
+	check((await count()) === tapCount + 3, 'a double tap leaves two dots');
+	await pencil(0, line(380, 330, 460, 330));
+	await settle();
+	const beforeTriple = await count();
+	for (let k = 0; k < 3; k++) await pencil(0, [[420 + k * 0.6, 360, 0.5]]);
+	await page.waitForTimeout(100);
+	check((await currentTool()) === 'eraser', 'three quick taps on one spot switch to the eraser');
+	await page.waitForTimeout(600);
+	check((await count()) === beforeTriple, 'the three taps leave no dots');
+	await pencil(0, line(420, 318, 420, 342, 6));
+	await settle();
+	check((await count()) === beforeTriple - 1, 'the next stroke erases');
+	check((await currentTool()) === 'pen', 'lifting the Pencil goes back to the pen');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	const cursive = Array.from({ length: 120 }, (_, j) => {
+		const t = (j / 120) * Math.PI * 2 * 6;
+		return [90 + 2.4 * t + 4 * Math.sin(t), 600 - 9 * (1 - Math.cos(t)), 0.35 + 0.3 * Math.sin(t / 2) ** 2];
+	});
+	await pencil(0, cursive);
+	await settle();
+	check((await allStrokes()).some((s) => s.nib === 'fountain'), 'fountain pen strokes are saved with their nib');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	await pencil(0, cursive.map(([x, y, q]) => [x, y + 40, q]));
+	await settle();
+	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v4-fountain-vs-ball.png` });
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {

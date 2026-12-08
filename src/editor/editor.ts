@@ -1,6 +1,6 @@
 import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
-import { Change, ChangeEffect, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
+import { Change, ChangeEffect, InkDocument, InkStroke, InkTool, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
 import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
@@ -26,6 +26,8 @@ export interface EditorSettings {
 	fingerTapToggle: boolean;
 	/** Hold the Pencil still where it touched down to open the tool palette. */
 	holdPalette: boolean;
+	/** Tap the Pencil three times on one spot: the next stroke erases, then back to the pen. */
+	tripleTapEraser: boolean;
 	/** Hold the Pencil still at the end of a stroke to snap it to a shape. */
 	holdShapes: boolean;
 	/** Scribble back and forth over ink with the pen to erase it. */
@@ -47,6 +49,7 @@ type BooleanSetting = { [K in keyof EditorSettings]: EditorSettings[K] extends b
 
 export const GESTURES: { key: BooleanSetting; label: string; desc: string }[] = [
 	{ key: 'holdPalette', label: 'Hold Pencil → tool palette', desc: 'Hold the Pencil still on the page for half a second.' },
+	{ key: 'tripleTapEraser', label: 'Triple-tap → eraser', desc: 'Tap three times on one spot: the next stroke erases, then you are back to your pen.' },
 	{ key: 'scribbleErase', label: 'Scribble to erase', desc: 'Scribble back and forth over writing with the pen.' },
 	{ key: 'holdShapes', label: 'Hold to snap shapes', desc: 'Pause at the end of a line, circle or box to straighten it.' },
 	{ key: 'twoFingerUndo', label: 'Two-finger tap → undo', desc: 'Three-finger tap redoes.' },
@@ -91,6 +94,26 @@ interface ActiveInput {
 	anchorY: number;
 	travel: number;
 	holdTimer: number;
+	startedAt: number;
+	/** The tool this stroke is drawn with. */
+	tool: ToolId;
+	/** Drawn with the one-shot eraser from a triple-tap. */
+	temporary: boolean;
+}
+
+/** A short Pencil tap, held back briefly in case it's part of a triple-tap. */
+interface PendingTap {
+	slot: PageSlot;
+	x: number;
+	y: number;
+	pressure: number;
+	clientX: number;
+	clientY: number;
+	at: number;
+	tool: InkTool;
+	color: string;
+	width: number;
+	nib?: 'fountain';
 }
 
 const PAGE_GAP = 16;
@@ -103,6 +126,14 @@ const HOLD_TOLERANCE_PX = 4;
 const PALETTE_MAX_TRAVEL_PX = 6;
 const TAP_MAX_MS = 300;
 const TAP_MAX_MOVE_PX = 12;
+/** A Pencil "tap": shorter than this, moving less than this. */
+const PENCIL_TAP_MS = 250;
+const PENCIL_TAP_TRAVEL_PX = 6;
+/** Triple-tap: taps this close to the first one, each this soon after the last. */
+const TRIPLE_TAP_RADIUS_PX = 12;
+const TRIPLE_TAP_GAP_MS = 450;
+/** The one-shot eraser gives up if you don't erase within this time. */
+const TEMPORARY_ERASER_MS = 6000;
 /** Tools you dip into and come back from: tapping them again returns to the pen. */
 const TEMPORARY_TOOLS: ToolId[] = ['eraser', 'lasso', 'laser', 'text'];
 const ALL_PALETTE_COLORS = [...PALETTES.pen, ...PALETTES.highlighter];
@@ -173,6 +204,11 @@ export class PdfInkEditor {
 	private menu: Popover | null = null;
 	private lastScrollAt = 0;
 	private toastTimer = 0;
+	private pendingTaps: PendingTap[] = [];
+	private tapFlushTimer = 0;
+	/** One-shot tool (eraser after a triple-tap); not saved in prefs. */
+	private temporaryTool: ToolId | null = null;
+	private temporaryTimer = 0;
 
 	private saveTimer = 0;
 	private firstDirtyAt = 0;
@@ -187,6 +223,7 @@ export class PdfInkEditor {
 			setTool: (t) => this.setTool(t),
 			setColor: (c) => this.setStyle({ color: c }),
 			setWidth: (w) => this.setStyle({ width: w }),
+			setNib: (n) => this.setNib(n),
 			setEraserMode: (m) => this.setEraserMode(m),
 			undo: () => this.undo(),
 			redo: () => this.redo(),
@@ -331,6 +368,9 @@ export class PdfInkEditor {
 		window.clearTimeout(this.saveTimer);
 		window.clearTimeout(this.rerenderTimer);
 		window.clearTimeout(this.toastTimer);
+		window.clearTimeout(this.tapFlushTimer);
+		window.clearTimeout(this.temporaryTimer);
+		this.flushTaps();
 		cancelAnimationFrame(this.liveFrame);
 		cancelAnimationFrame(this.scrollFrame);
 		this.observer?.disconnect();
@@ -624,8 +664,13 @@ export class PdfInkEditor {
 	// Tools, undo/redo
 	// -----------------------------------------------------------------------
 
+	/** The tool in use right now (a one-shot eraser overrides the chosen tool). */
+	private get effectiveTool(): ToolId {
+		return this.temporaryTool ?? this.prefs.tool;
+	}
+
 	private get handler(): ToolHandler | null {
-		return this.handlers[this.prefs.tool];
+		return this.handlers[this.effectiveTool];
 	}
 
 	setTool(tool: ToolId): void {
@@ -633,6 +678,7 @@ export class PdfInkEditor {
 			this.host.notify('Text selection isn’t available in this version of Obsidian.');
 			return;
 		}
+		this.endTemporaryTool();
 		const current = this.prefs.tool;
 		if (tool === current) {
 			// Tapping eraser / lasso / laser / text again goes back to the pen you were using.
@@ -664,6 +710,11 @@ export class PdfInkEditor {
 			if (!ALL_PALETTE_COLORS.includes(change.color.toLowerCase())) this.prefs.customColor[tool] = change.color;
 		}
 		if (change.width !== undefined) style.width = change.width;
+		this.prefsChanged();
+	}
+
+	private setNib(nib: 'ball' | 'fountain'): void {
+		this.prefs.pen.nib = nib;
 		this.prefsChanged();
 	}
 
@@ -730,9 +781,77 @@ export class PdfInkEditor {
 	}
 
 	private refreshToolbar(): void {
-		this.toolbar.update(this.prefs, this.history.canUndo, this.history.canRedo, this.sidebar?.isOpen ?? false, this.host.settings.followPalette);
-		this.follow?.update(this.prefs, this.history.canUndo, this.history.canRedo);
-		this.root.dataset.tool = this.prefs.tool;
+		const shown = this.temporaryTool ? { ...this.prefs, tool: this.temporaryTool } : this.prefs;
+		this.toolbar.update(shown, this.history.canUndo, this.history.canRedo, this.sidebar?.isOpen ?? false, this.host.settings.followPalette);
+		this.follow?.update(shown, this.history.canUndo, this.history.canRedo);
+		this.root.dataset.tool = shown.tool;
+	}
+
+	// --- triple-tap → one-shot eraser -----------------------------------------
+
+	/** A short Pencil tap with an ink tool: hold it back in case two more follow. */
+	private onPencilTap(a: ActiveInput, tool: InkTool): void {
+		const style = this.prefs[tool];
+		const tap: PendingTap = {
+			slot: a.slot,
+			x: a.last.x,
+			y: a.last.y,
+			pressure: a.last.pressure,
+			clientX: a.last.clientX,
+			clientY: a.last.clientY,
+			at: performance.now(),
+			tool,
+			color: style.color,
+			width: style.width,
+		};
+		if (tool === 'pen' && this.prefs.pen.nib === 'fountain') tap.nib = 'fountain';
+		const first = this.pendingTaps[0];
+		const last = this.pendingTaps[this.pendingTaps.length - 1];
+		if (first && (first.slot !== tap.slot || tap.at - last.at > TRIPLE_TAP_GAP_MS || Math.hypot(tap.clientX - first.clientX, tap.clientY - first.clientY) > TRIPLE_TAP_RADIUS_PX)) {
+			this.flushTaps();
+		}
+		this.pendingTaps.push(tap);
+		window.clearTimeout(this.tapFlushTimer);
+		if (this.pendingTaps.length >= 3) {
+			this.pendingTaps = [];
+			this.startTemporaryEraser();
+		} else {
+			this.tapFlushTimer = window.setTimeout(() => this.flushTaps(), TRIPLE_TAP_GAP_MS);
+		}
+		this.scheduleLive();
+	}
+
+	/** Not a triple-tap after all: keep the taps as dots (one undo step). */
+	private flushTaps(): void {
+		window.clearTimeout(this.tapFlushTimer);
+		if (!this.pendingTaps.length) return;
+		const taps = this.pendingTaps;
+		this.pendingTaps = [];
+		this.commit({
+			addStrokes: taps.map((t) => {
+				const stroke: InkStroke = { id: newId(), tool: t.tool, color: t.color, width: t.width, t: Date.now(), pts: [t.x, t.y, t.pressure] };
+				if (t.nib) stroke.nib = t.nib;
+				return { page: t.slot.key, stroke };
+			}),
+		});
+		this.scheduleLive();
+	}
+
+	private startTemporaryEraser(): void {
+		this.handler?.deactivate?.();
+		this.temporaryTool = 'eraser';
+		window.clearTimeout(this.temporaryTimer);
+		this.temporaryTimer = window.setTimeout(() => this.endTemporaryTool(), TEMPORARY_ERASER_MS);
+		this.refreshToolbar();
+		this.toast('Eraser: erase, then lift to go back');
+	}
+
+	private endTemporaryTool(): void {
+		window.clearTimeout(this.temporaryTimer);
+		if (!this.temporaryTool) return;
+		this.temporaryTool = null;
+		this.refreshToolbar();
+		this.scheduleLive();
 	}
 
 	private toggleFollow(): void {
@@ -857,6 +976,10 @@ export class PdfInkEditor {
 			},
 			setWidth: (w) => {
 				this.setStyle({ width: w });
+				update();
+			},
+			setNib: (n) => {
+				this.setNib(n);
 				update();
 			},
 			setEraserMode: (m) => {
@@ -1640,7 +1763,7 @@ export class PdfInkEditor {
 	}
 
 	private setHover(hover: PdfInkEditor['hover']): void {
-		const tool = this.prefs.tool;
+		const tool = this.effectiveTool;
 		const show = hover && (isInkTool(tool) || tool === 'eraser') ? hover : null;
 		if (!show && !this.hover) return;
 		this.hover = show;
@@ -1708,7 +1831,8 @@ export class PdfInkEditor {
 		toolOverride?: ToolId,
 	): boolean {
 		if (this.pinch || this.store.isReadOnly) return false;
-		const handler = this.handlers[toolOverride ?? this.prefs.tool];
+		const tool = toolOverride ?? this.effectiveTool;
+		const handler = this.handlers[tool];
 		if (!handler) return false;
 		const pageEl = (target instanceof Element ? target.closest('.pdf-ink-page') : null) as HTMLElement | null;
 		const slot = (pageEl && this.slotMap.get(pageEl.dataset.key ?? '')) || this.pagePointAt(clientX, clientY, true)?.slot;
@@ -1718,7 +1842,12 @@ export class PdfInkEditor {
 		this.hover = null;
 		const p = this.toPagePoint(slot, clientX, clientY, pressure);
 		this.follow.penAt(clientY);
-		this.active = { source, pointerType, id, handler, slot, last: p, lastX: clientX, lastY: clientY, anchorX: clientX, anchorY: clientY, travel: 0, holdTimer: 0 };
+		const temporary = !toolOverride && this.temporaryTool !== null;
+		if (temporary) window.clearTimeout(this.temporaryTimer);
+		this.active = {
+			source, pointerType, id, handler, slot, last: p, lastX: clientX, lastY: clientY, anchorX: clientX, anchorY: clientY,
+			travel: 0, holdTimer: 0, startedAt: performance.now(), tool, temporary,
+		};
 		handler.begin(p);
 		this.armHold();
 		return true;
@@ -1766,7 +1895,16 @@ export class PdfInkEditor {
 		if (!a) return;
 		this.active = null;
 		window.clearTimeout(a.holdTimer);
+		const tap = performance.now() - a.startedAt < PENCIL_TAP_MS && a.travel < PENCIL_TAP_TRAVEL_PX;
+		if (tap && isInkTool(a.tool) && !a.temporary && this.host.settings.tripleTapEraser) {
+			a.handler.cancel();
+			this.onPencilTap(a, a.tool);
+			return;
+		}
+		this.flushTaps(); // dots first, so they stay under this stroke
 		a.handler.end();
+		// One-shot eraser: lifting the Pencil goes back to the pen.
+		if (a.temporary) this.endTemporaryTool();
 	}
 
 	private cancelInput(): void {
@@ -1812,9 +1950,13 @@ export class PdfInkEditor {
 		// The eraser button on desktop pens draws through the eraser handler.
 		if (this.active && this.active.handler !== handler) this.active.handler.drawLive?.(L);
 
+		for (const t of this.pendingTaps) {
+			if (L.page(t.slot)) drawStroke(ctx, { tool: t.tool, color: t.color, width: t.width, pts: [t.x, t.y, t.pressure], nib: t.nib }, false);
+		}
+
 		const hover = this.hover;
 		if (hover && !this.active) {
-			const tool = this.prefs.tool;
+			const tool = this.effectiveTool;
 			L.screen();
 			ctx.beginPath();
 			const x = hover.clientX - stage.left;

@@ -454,11 +454,20 @@ describe('scribble to erase', () => {
 
 	it('recognises a sideways scribble', () => {
 		expect(isScribble(zigzag(7))).toBe(true);
-		expect(isScribble(zigzag(9, 60, 40))).toBe(true);
+		expect(isScribble(zigzag(9, 100, 40))).toBe(true);
 	});
 
 	it('recognises an up-and-down scribble over a word', () => {
-		expect(isScribble(zigzag(8, 100, 18, true))).toBe(true);
+		expect(isScribble(zigzag(8, 160, 110, true))).toBe(true);
+	});
+
+	it('ignores small zigzag handwriting ("mmm", "w") — strokes too short', () => {
+		const letters = zigzag(6, 40, 24, true); // like your "m": ~25 px tall strokes
+		const result = analyzeScribble(letters);
+		expect(result.isScribble).toBe(false);
+		expect(result.reason).toMatch(/too short/);
+		// the same shape drawn 4× bigger on screen is a scribble
+		expect(analyzeScribble(letters, 'normal', 4).isScribble).toBe(true);
 	});
 
 	it('sensitivity changes how many strokes are needed', () => {
@@ -517,7 +526,7 @@ describe('preferences', () => {
 	it('upgrades v0.2 size buttons to widths and clamps widths to the allowed range', async () => {
 		const { clonePrefs, widthFromSlider, sliderFromWidth, formatWidth } = await import('../src/prefs');
 		const old = clonePrefs({ pen: { color: '#2457d6', size: 0 } as never, highlighter: { color: '#ffe66d', size: 2 } as never });
-		expect(old.pen).toEqual({ color: '#2457d6', width: 1.0 });
+		expect(old.pen).toEqual({ color: '#2457d6', width: 1.0, nib: 'ball' });
 		expect(old.highlighter.width).toBe(20);
 		expect(clonePrefs({ pen: { color: '#000', width: 0.01 } }).pen.width).toBe(0.1);
 		expect(widthFromSlider('pen', 0)).toBe(0.1);
@@ -526,5 +535,34 @@ describe('preferences', () => {
 		expect(formatWidth(0.25)).toBe('0.25');
 		expect(formatWidth(1.5)).toBe('1.5');
 		expect(formatWidth(2)).toBe('2');
+	});
+});
+
+describe('fountain pen', () => {
+	it('keeps the nib when saving and loading', () => {
+		const text = serializeInk(data([['1', [{ ...stroke('f'), nib: 'fountain' }, stroke('b')]]]));
+		const back = parseInk(text);
+		expect(back.strokes.get('1')!.map((s) => s.nib)).toEqual(['fountain', undefined]);
+	});
+
+	it('draws thin along the 45° nib and thick across it', async () => {
+		const { penOutline } = await import('../src/render');
+		const widthOf = (dx: number, dy: number) => {
+			const pts: number[] = [];
+			for (let i = 0; i <= 40; i++) pts.push(100 + dx * i, 100 + dy * i, 0.5);
+			const outline = penOutline({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain' });
+			// measure the outline's spread perpendicular to the stroke, at the middle
+			const len = Math.hypot(dx, dy);
+			const nx = -dy / len;
+			const ny = dx / len;
+			const mid = outline.filter(([x, y]) => Math.abs((x - (100 + dx * 20)) * dx / len + (y - (100 + dy * 20)) * dy / len) < 3);
+			const proj = mid.map(([x, y]) => x * nx + y * ny);
+			return Math.max(...proj) - Math.min(...proj);
+		};
+		const along = widthOf(2, -2); // up-right, along the nib edge
+		const across = widthOf(2, 2); // down-right, across the nib
+		expect(across).toBeGreaterThan(along * 2);
+		const ball = penOutline({ tool: 'pen', color: '#000', width: 4, pts: [0, 0, 0.5, 10, 10, 0.5, 20, 20, 0.5] });
+		expect(ball.length).toBeGreaterThan(0);
 	});
 });

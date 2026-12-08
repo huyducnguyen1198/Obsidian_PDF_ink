@@ -22,6 +22,7 @@ export const DEFAULT_GESTURES: EditorSettings = {
 	twoFingerUndo: true,
 	fingerTapToggle: false,
 	holdPalette: true,
+	tripleTapEraser: true,
 	holdShapes: true,
 	scribbleErase: true,
 	scribbleSensitivity: 'normal',

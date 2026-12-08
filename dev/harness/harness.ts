@@ -74,7 +74,7 @@ async function main() {
 	const pdfName = params.get('pdf') ?? 'sample.pdf';
 	const data = await (await fetch(pdfName)).arrayBuffer();
 	const settings: EditorSettings = {
-		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, holdShapes: true, scribbleErase: true,
+		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, tripleTapEraser: true, holdShapes: true, scribbleErase: true,
 		scribbleSensitivity: 'normal', followPalette: false, followSide: 'left', followDistance: 120, followTop: 4, followBottom: 96,
 		hideTitleBar: true,
 	};

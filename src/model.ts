@@ -29,6 +29,8 @@ export interface InkStroke {
 	pts: number[];
 	/** Set for snapped shapes and straight lines: drawn as a constant-width line through `pts`. */
 	shape?: ShapeKind;
+	/** Pen nib: "fountain" = calligraphic thick/thin strokes. Absent = ballpoint. */
+	nib?: 'fountain';
 }
 
 export type PageTemplate = 'blank' | 'lined' | 'grid' | 'dotted';
@@ -315,6 +317,7 @@ export function mergeInk(base: SyncBase, local: InkData, remote: InkData): InkDa
 function canonicalStroke(s: InkStroke): InkStroke {
 	const out: InkStroke = { id: s.id, tool: s.tool, color: s.color, width: s.width, t: s.t, pts: s.pts };
 	if (s.shape) out.shape = s.shape;
+	if (s.nib) out.nib = s.nib;
 	return out;
 }
 
@@ -384,6 +387,7 @@ export function parseInk(text: string): InkData {
 				pts: s.pts.length % 3 === 0 ? s.pts : s.pts.slice(0, s.pts.length - (s.pts.length % 3)),
 			};
 			if (s.shape && SHAPES.includes(s.shape)) stroke.shape = s.shape;
+			if (s.nib === 'fountain') stroke.nib = 'fountain';
 			list.push(stroke);
 		}
 		if (list.length) strokes.set(key, list);
