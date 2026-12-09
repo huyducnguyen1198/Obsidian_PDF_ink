@@ -17,10 +17,10 @@ other devices along with the rest of your vault.
 
 **Writing**
 - ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored, and **ink prediction** keeps the line right at the tip
-- 🖊️ **Pen** with pressure: **ballpoint**, or **fountain** with thick-and-thin strokes that turn with the angle you hold the Pencil at
+- 🖊️ **Pen** with pressure: **ballpoint**, **fountain** (thick-and-thin strokes that turn with the angle you hold the Pencil at; you set how dramatic) or **brush** (press harder for a broader line)
 - ✏️ **Pencil** with a graphite grain: hold it upright for fine lines, tilt it over to shade
 - 🖍️ **Highlighter** that sits under your writing
-- 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider
+- 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider, and **opacity** for every pen, pencil and highlighter
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
 - ✍️ **Scribble to erase:** scribble quickly back and forth (4 times) over writing with the pen; no need to switch tools (tuned on real iPad handwriting, by stroke length and speed, so normal writing isn't mistaken for a scribble)
 - 👆 **Tap → eraser:** tap the Pencil three times (or twice; your choice) on one spot, erase, lift, and you're back to your pen
@@ -90,8 +90,9 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 | Erase without switching | **Scribble** back and forth over it with the pen. Too hard or too easy? ✋ → Scribble sensitivity, or ⋯ → **Practise scribble to erase** |
 | Keep tools near your hand | **↕** on the toolbar → follow palette. Its ⚙ sets the side, when it starts moving and how high/low it goes |
 | Very thin (or thick) lines | Drag the width slider next to the size dots |
-| Fountain pen | Pen → **Fountain** (next to Ball). Turn your hand to move the thick and thin strokes |
-| Shade like a pencil | Pencil tool ✏️ → tilt the Apple Pencil over |
+| Fountain or brush pen | Pen → **Fountain** or **Brush** (next to Ball). Fountain: turn your hand to move the thick and thin strokes. Brush: press harder for a broader line |
+| See-through ink, or more / less thick–thin | The sliders button after the width (**Opacity and more**): opacity for any pen, and *Thick–thin* for the fountain pen, with a preview |
+| Shade like a pencil | Pencil tool (the wooden pencil, between the pen and the highlighter) → tilt the Apple Pencil over |
 | New notebook | iPad: **+** → **New note**. Anywhere: ribbon 📓, command "New notebook (PDF)", or right-click a folder |
 | Go back to the pen | Tap the eraser, lasso or laser button **again** |
 | Straight line, circle, box | Draw it, then **keep the Pencil still** for a moment at the end |
@@ -136,6 +137,7 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
 - [x] **v0.5:** Pencil tool (tilt to shade) · fountain nib follows the Pencil's angle
 - [x] **v0.6:** ink prediction (less lag) · 0.6.1: dots and tiny dashes no longer vanish, prediction follows curves,
   ink no longer shifts when you lift the Pencil
+- [x] **v0.7:** brush pen · opacity · fountain thick–thin control · a pencil icon that looks like a pencil
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

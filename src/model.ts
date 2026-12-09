@@ -29,10 +29,14 @@ export interface InkStroke {
 	pts: number[];
 	/** Set for snapped shapes and straight lines: drawn as a constant-width line through `pts`. */
 	shape?: ShapeKind;
-	/** Pen nib: "fountain" = calligraphic thick/thin strokes. Absent = ballpoint. */
-	nib?: 'fountain';
+	/** Pen nib: "fountain" = calligraphic thick/thin, "brush" = width follows pressure. Absent = ballpoint. */
+	nib?: 'fountain' | 'brush';
 	/** Fountain nib edge angle in radians (from the Pencil's azimuth). Absent = 45°. */
 	nibAngle?: number;
+	/** Fountain only: how much the line swells, 0 (even) … 1 (hairline to full). Absent = DEFAULT_CONTRAST. */
+	contrast?: number;
+	/** 0 … 1. Absent = opaque. */
+	opacity?: number;
 	/** Pencil only: how upright the Pencil was at each point, 0 (flat) … 1 (upright). */
 	tilt?: number[];
 }
@@ -83,7 +87,23 @@ export interface Change {
 }
 
 export const FORMAT_ID = 'obsidian-pdf-ink';
-export const FORMAT_VERSION = 2;
+/**
+ * Newest format this version reads. v3 = brush nib, opacity, fountain contrast.
+ * Files are written as v2 unless they use a v3 feature, so older plugin versions
+ * keep working; given a v3 file they open it read-only instead of losing those
+ * strokes' looks on save.
+ */
+export const FORMAT_VERSION = 3;
+/** Fountain thick–thin when a stroke doesn't say (the look before contrast existed). */
+export const DEFAULT_CONTRAST = 0.8;
+
+/** Lowest format version that can hold this data. */
+export function formatVersionFor(data: InkData): number {
+	for (const list of data.strokes.values()) {
+		for (const s of list) if (s.nib === 'brush' || s.opacity !== undefined || s.contrast !== undefined) return 3;
+	}
+	return 2;
+}
 
 export class IncompatibleInkVersionError extends Error {
 	constructor(public readonly version: number) {
@@ -323,6 +343,8 @@ function canonicalStroke(s: InkStroke): InkStroke {
 	if (s.shape) out.shape = s.shape;
 	if (s.nib) out.nib = s.nib;
 	if (typeof s.nibAngle === 'number') out.nibAngle = s.nibAngle;
+	if (typeof s.contrast === 'number') out.contrast = s.contrast;
+	if (typeof s.opacity === 'number') out.opacity = s.opacity;
 	if (s.tilt) out.tilt = s.tilt;
 	return out;
 }
@@ -342,7 +364,7 @@ function comparePageKeys(a: string, b: string): number {
 export function serializeInk(data: InkData): string {
 	const keys = [...data.strokes.keys()].filter((k) => (data.strokes.get(k)?.length ?? 0) > 0).sort(comparePageKeys);
 	const inserted = [...data.inserted].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-	let out = `{\n  "format": "${FORMAT_ID}",\n  "version": ${FORMAT_VERSION},\n  "inserted": [`;
+	let out = `{\n  "format": "${FORMAT_ID}",\n  "version": ${formatVersionFor(data)},\n  "inserted": [`;
 	inserted.forEach((p, i) => {
 		out += `${i ? ',' : ''}\n    ${JSON.stringify(canonicalPage(p))}`;
 	});
@@ -364,7 +386,7 @@ function isFiniteNumber(v: unknown): v is number {
 
 const SHAPES: ShapeKind[] = ['line', 'rect', 'ellipse', 'triangle', 'polygon'];
 
-/** Parses a sidecar file (format v1 or v2). Throws on structurally invalid files. */
+/** Parses a sidecar file (format v1 to v3). Throws on structurally invalid files. */
 export function parseInk(text: string): InkData {
 	const data = JSON.parse(text) as unknown;
 	if (!data || typeof data !== 'object') throw new Error('Ink file is not a JSON object');
@@ -393,8 +415,10 @@ export function parseInk(text: string): InkData {
 				pts: s.pts.length % 3 === 0 ? s.pts : s.pts.slice(0, s.pts.length - (s.pts.length % 3)),
 			};
 			if (s.shape && SHAPES.includes(s.shape)) stroke.shape = s.shape;
-			if (s.nib === 'fountain') stroke.nib = 'fountain';
+			if (s.nib === 'fountain' || s.nib === 'brush') stroke.nib = s.nib;
 			if (isFiniteNumber(s.nibAngle)) stroke.nibAngle = s.nibAngle;
+			if (isFiniteNumber(s.contrast)) stroke.contrast = Math.min(1, Math.max(0, s.contrast));
+			if (isFiniteNumber(s.opacity) && s.opacity < 1) stroke.opacity = Math.max(0.05, s.opacity);
 			if (Array.isArray(s.tilt) && s.tilt.length === stroke.pts.length / 3 && s.tilt.every(isFiniteNumber)) stroke.tilt = s.tilt;
 			list.push(stroke);
 		}

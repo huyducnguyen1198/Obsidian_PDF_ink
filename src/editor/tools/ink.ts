@@ -1,5 +1,5 @@
 import { eraserHitsStroke, strokeBounds } from '../../geometry';
-import { InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
+import { DEFAULT_CONTRAST, InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
 import { drawStroke } from '../../render';
 import { predictAhead, TimedPoint } from '../../predict';
 import { isScribble, recognizeShape, straightLine } from '../../shapes';
@@ -12,8 +12,10 @@ interface LiveStroke {
 	width: number;
 	pts: number[];
 	shape?: ShapeKind;
-	nib?: 'fountain';
+	nib?: 'fountain' | 'brush';
 	nibAngle?: number;
+	contrast?: number;
+	opacity?: number;
 	tilt?: number[];
 }
 
@@ -31,7 +33,9 @@ function toStroke(live: LiveStroke): InkStroke {
 	else if (live.nib) {
 		stroke.nib = live.nib;
 		if (live.nibAngle !== undefined) stroke.nibAngle = live.nibAngle;
+		if (live.contrast !== undefined) stroke.contrast = live.contrast;
 	}
+	if (live.opacity !== undefined) stroke.opacity = live.opacity;
 	if (live.tilt && live.tilt.length === live.pts.length / 3) stroke.tilt = live.tilt;
 	return stroke;
 }
@@ -62,7 +66,9 @@ export class InkHandler implements ToolHandler {
 			width: style.width,
 			pts: [p.x, p.y, p.pressure],
 		};
-		if (this.tool === 'pen' && style.nib === 'fountain') this.live.nib = 'fountain';
+		if (this.tool === 'pen' && (style.nib === 'fountain' || style.nib === 'brush')) this.live.nib = style.nib;
+		if (this.live.nib === 'fountain' && style.contrast !== undefined && style.contrast !== DEFAULT_CONTRAST) this.live.contrast = style.contrast;
+		if (style.opacity !== undefined && style.opacity < 1) this.live.opacity = style.opacity;
 		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
 		this.az = { c: 0, s: 0, w: 0 };
 		this.startedAt = performance.now();
@@ -100,7 +106,7 @@ export class InkHandler implements ToolHandler {
 	 */
 	private trackAngle(p: PagePoint): void {
 		const live = this.live;
-		if (!live?.nib || !this.ctx.followPencilAngle || p.azimuth === undefined) return;
+		if (live?.nib !== 'fountain' || !this.ctx.followPencilAngle || p.azimuth === undefined) return;
 		const w = 1 - upright(p);
 		if (w < 0.05) return;
 		this.az.c += w * Math.cos(2 * p.azimuth);

@@ -594,6 +594,99 @@ try {
 	check(!wetVsDry.wetLeft, 'nothing is left on the wet layer after lifting');
 	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
 
+	// --- v0.7: brush pen, opacity, fountain thick–thin
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	/** Top of an empty 170×30 pt strip of page 0 (x 100–270), searching down from `from`. */
+	const freeStrip = (from = 120) =>
+		page.evaluate((from) => {
+			const c = document.querySelector('.pdf-ink-page canvas.pdf-ink-ink');
+			const s = c.width / 595;
+			for (let top = from; top < 800; top += 10) {
+				const d = c.getContext('2d').getImageData(Math.floor(100 * s), Math.floor(top * s), Math.ceil(170 * s), Math.ceil(30 * s)).data;
+				if (d.every((v, i) => i % 4 !== 3 || v === 0)) return top;
+			}
+			return -1;
+		}, from);
+	/** Inked pixels and the darkest alpha in a strip. */
+	const stripInk = (top) =>
+		page.evaluate((top) => {
+			const c = document.querySelector('.pdf-ink-page canvas.pdf-ink-ink');
+			const s = c.width / 595;
+			const d = c.getContext('2d').getImageData(Math.floor(100 * s), Math.floor(top * s), Math.ceil(170 * s), Math.ceil(30 * s)).data;
+			let n = 0;
+			let max = 0;
+			for (let i = 3; i < d.length; i += 4) {
+				if (d[i] > 20) n++;
+				max = Math.max(max, d[i]);
+			}
+			return { n, max };
+		}, top);
+	const wave = (top, f) => Array.from({ length: 40 }, (_, j) => [110 + j * 3.5, top + 15 + 5 * Math.sin(j / 4), f]);
+	const strokeAt = async (top) => (await allStrokes()).find((st) => st.page === '1' && Math.abs(st.pts[0] - 110) < 0.01 && Math.abs(st.pts[1] - (top + 15)) < 0.01);
+	const setSlider = (label, value) =>
+		page.evaluate(({ label, value }) => {
+			const input = document.querySelector(`.pdf-ink-style-menu input[aria-label="${label}"]`);
+			input.value = String(value);
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+			input.dispatchEvent(new Event('change', { bubbles: true }));
+		}, { label, value });
+	const openStyleMenu = async () => {
+		await page.locator('.pdf-ink-toolbar button[aria-label="Opacity and more"]').click();
+		await page.waitForSelector('.pdf-ink-style-menu');
+	};
+	const closeMenu = () => page.keyboard.press('Escape');
+
+	await tool('Pen');
+	await page.locator('.pdf-ink-toolbar button[aria-label^="Brush pen"]').click();
+	check(await page.locator('.pdf-ink-toolbar button[aria-label^="Brush pen"]').evaluate((b) => b.classList.contains('is-active')), 'the pen has a Brush type next to Ball and Fountain');
+	const lightTop = await freeStrip();
+	await pencil(0, wave(lightTop, 0.1));
+	await settle();
+	const heavyTop = await freeStrip(lightTop + 30);
+	await pencil(0, wave(heavyTop, 0.9));
+	await settle();
+	const brushes = (await allStrokes()).filter((st) => st.nib === 'brush');
+	const light = await stripInk(lightTop);
+	const heavy = await stripInk(heavyTop);
+	check(brushes.length === 2, 'brush strokes are saved as brush');
+	check(heavy.n > light.n * 2, `pressing harder makes the brush broader (${light.n} → ${heavy.n} px)`);
+	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version === 3, 'a file with brush strokes is saved as format v3');
+
+	await openStyleMenu();
+	check((await page.locator('.pdf-ink-style-menu canvas.pdf-ink-style-preview').count()) === 1, 'the style panel shows a preview stroke');
+	check(await page.locator('.pdf-ink-style-menu input[aria-label="Thick–thin"]').evaluate((i) => i.closest('.pdf-ink-style-row').classList.contains('is-hidden')), 'thick–thin is only offered for the fountain pen');
+	await setSlider('Opacity', 50);
+	check((await page.evaluate(() => window.__ink.editor.prefs.pen.opacity)) === 0.5, 'the opacity slider sets the pen to 50%');
+	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()).includes('50%'), 'the toolbar shows the opacity next to the width');
+	await closeMenu();
+	const halfTop = await freeStrip(heavyTop + 30);
+	await pencil(0, wave(halfTop, 0.9));
+	await settle();
+	const half = await stripInk(halfTop);
+	const halfStroke = await strokeAt(halfTop);
+	check(halfStroke?.opacity === 0.5 && half.n > 50 && half.max < 160, `a 50% stroke is saved with its opacity and drawn see-through (darkest ${half.max}/255)`);
+
+	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await openStyleMenu();
+	check(!(await page.locator('.pdf-ink-style-menu input[aria-label="Thick–thin"]').evaluate((i) => i.closest('.pdf-ink-style-row').classList.contains('is-hidden'))), 'the fountain pen offers thick–thin');
+	await setSlider('Thick–thin', 20);
+	await setSlider('Opacity', 100);
+	await page.locator('.pdf-ink-style-menu').screenshot({ path: `${shots}/v7-style-menu.png` });
+	await closeMenu();
+	const evenTop = await freeStrip(halfTop + 30);
+	await pencil(0, wave(evenTop, 0.5));
+	await settle();
+	const even = await strokeAt(evenTop);
+	check(even?.nib === 'fountain' && even.contrast === 0.2 && even.opacity === undefined, 'a fountain stroke keeps its thick–thin; opacity back to solid');
+	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v7-brush-opacity.png` });
+	// put things back for anything that runs after
+	await openStyleMenu();
+	await setSlider('Thick–thin', 80);
+	await closeMenu();
+	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	check((await page.evaluate(() => window.__ink.editor.prefs.pen.contrast)) === undefined, 'thick–thin back at the default is not stored');
+
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {
 	console.error(err);

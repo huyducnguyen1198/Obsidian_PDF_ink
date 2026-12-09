@@ -1,8 +1,8 @@
 import { getStrokeOutlinePoints, getStrokePoints, StrokeOptions } from 'perfect-freehand';
-import type { InkStroke } from './model';
+import { DEFAULT_CONTRAST, InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
-export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt'>;
+export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt' | 'contrast' | 'opacity'>;
 
 const PEN_OPTIONS: StrokeOptions = {
 	thinning: 0.55,
@@ -37,8 +37,11 @@ const FOUNTAIN_OPTIONS: StrokeOptions = {
 	easing: (t) => t,
 };
 
-/** Turns direction + pressure into a per-point width for the fountain nib. */
-function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE): number[][] {
+/**
+ * Turns direction + pressure into a per-point width for the fountain nib.
+ * `contrast`: the thinnest line is (1 − contrast) of the thickest.
+ */
+function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE, contrast = DEFAULT_CONTRAST): number[][] {
 	const n = Math.floor(pts.length / 3);
 	const out: number[][] = [];
 	for (let i = 0; i < n; i++) {
@@ -49,10 +52,19 @@ function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE): number[][
 		const dy = pts[b * 3 + 1] - pts[a * 3 + 1];
 		const across = dx === 0 && dy === 0 ? 0.6 : Math.abs(Math.sin(Math.atan2(dy, dx) - nibAngle));
 		const pressure = pts[i * 3 + 2];
-		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (0.2 + 0.8 * across) * (0.7 + 0.6 * pressure)]);
+		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (1 - contrast + contrast * across) * (0.7 + 0.6 * pressure)]);
 	}
 	return out;
 }
+
+/** Brush pen: pressure sets the width, from a hairline to almost twice the nominal width. */
+const BRUSH_OPTIONS: StrokeOptions = {
+	thinning: 0.85,
+	smoothing: 0.6,
+	streamline: 0.4,
+	simulatePressure: false,
+	easing: (t) => t,
+};
 
 const PENCIL_OPTIONS: StrokeOptions = {
 	thinning: 1,
@@ -153,7 +165,7 @@ function blotRadius(stroke: DrawableStroke, i: number, n: number): number {
 	if (stroke.tool === 'pencil') return stroke.width * 0.5 * (0.75 + 0.5 * pressure) * (1 + 2.5 * (1 - tiltAt(stroke, i, n)));
 	// A fountain nib set straight down leaves its full width.
 	if (stroke.nib === 'fountain') return stroke.width * 0.5 * (0.7 + 0.6 * pressure);
-	const thinning = PEN_OPTIONS.thinning ?? 0.5;
+	const thinning = (stroke.nib === 'brush' ? BRUSH_OPTIONS : PEN_OPTIONS).thinning ?? 0.5;
 	return stroke.width * (0.5 - thinning * (0.5 - pressure));
 }
 
@@ -212,7 +224,10 @@ export function penOutline(stroke: DrawableStroke): number[][] {
 		return freehand(pencilPoints(stroke), PENCIL_OPTIONS, size, length, size * 1.5, taperEnd(size * 2));
 	}
 	if (stroke.nib === 'fountain') {
-		return freehand(fountainPoints(stroke.pts, stroke.nibAngle), FOUNTAIN_OPTIONS, size, length, size * 3, taperEnd(size * 5));
+		return freehand(fountainPoints(stroke.pts, stroke.nibAngle, stroke.contrast), FOUNTAIN_OPTIONS, size, length, size * 3, taperEnd(size * 5));
+	}
+	if (stroke.nib === 'brush') {
+		return freehand(toPointArray(stroke.pts), BRUSH_OPTIONS, size, length, size * 1.5, taperEnd(size * 3));
 	}
 	return freehand(toPointArray(stroke.pts), PEN_OPTIONS, size, length, 0, 0);
 }
@@ -349,6 +364,18 @@ function grainFill(ctx: CanvasRenderingContext2D, color: string): CanvasPattern 
  * `finished` = the stroke won't change again, so its path is cached.
  */
 export function drawStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, finished = true): void {
+	const opacity = stroke.opacity ?? 1;
+	if (opacity < 1) {
+		ctx.save();
+		ctx.globalAlpha *= opacity;
+		paintStroke(ctx, stroke, finished);
+		ctx.restore();
+		return;
+	}
+	paintStroke(ctx, stroke, finished);
+}
+
+function paintStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, finished: boolean): void {
 	const path = pathFor(stroke, finished);
 	if (stroke.tool === 'pencil') {
 		ctx.save();

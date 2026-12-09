@@ -124,6 +124,13 @@ try {
 	check((await page.evaluate(() => window.app.workspace.activeLeaf.view.getViewType())) === 'pdf-ink', 'opening Lecture.pdf shows the PDF Ink view');
 	const blank = await page.evaluate(() => [...document.querySelectorAll('.pdf-ink-toolbar .pdf-ink-btn')].filter((b) => !b.querySelector('svg')).map((b) => b.getAttribute('aria-label')));
 	check(blank.length === 0, `every toolbar button has an icon${blank.length ? ' — missing: ' + blank.join(', ') : ''}`);
+	const icons = await page.evaluate(() => {
+		const svg = (label) => document.querySelector(`.pdf-ink-toolbar .pdf-ink-tools button[aria-label^="${label}"] svg, .pdf-ink-toolbar button[aria-label^="${label}"] svg`);
+		const pen = svg('Pen');
+		const pencil = svg('Pencil');
+		return { pencil: pencil?.classList.contains('pdf-ink-pencil') ?? false, differs: !!pen && !!pencil && pen.innerHTML !== pencil.innerHTML, paths: pencil?.querySelectorAll('path').length ?? 0 };
+	});
+	check(icons.pencil && icons.differs && icons.paths === 4, `the Pencil tool has its own pencil icon, unlike the pen (${JSON.stringify(icons)})`);
 	console.log(`  (pdf.js ${await page.evaluate(() => window.pdfjsLib?.version ?? '?')})`);
 
 	// Write with the mouse.

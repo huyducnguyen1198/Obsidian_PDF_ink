@@ -637,6 +637,54 @@
 	font-variant-numeric: tabular-nums;
 }
 
+/* Opacity / thick–thin panel */
+.pdf-ink-root button.pdf-ink-style-more {
+	margin-left: 2px;
+}
+
+.pdf-ink-style-menu {
+	width: 244px;
+}
+
+.pdf-ink-style-preview {
+	display: block;
+	margin: 0 auto 8px;
+	border-radius: 8px;
+	background: #ffffff;
+	border: 1px solid var(--background-modifier-border);
+}
+
+.pdf-ink-style-row {
+	margin: 4px 2px 8px;
+}
+
+.pdf-ink-style-head,
+.pdf-ink-style-ends {
+	display: flex;
+	justify-content: space-between;
+	font-size: var(--font-ui-smaller);
+}
+
+.pdf-ink-style-head {
+	color: var(--text-normal);
+}
+
+.pdf-ink-style-value {
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.pdf-ink-style-ends {
+	color: var(--text-faint);
+}
+
+.pdf-ink-root input.pdf-ink-style-slider {
+	width: 100%;
+	margin: 4px 0 2px;
+	accent-color: var(--interactive-accent);
+	touch-action: none;
+}
+
 /* ⋯ menu */
 .pdf-ink-menu-item {
 	display: flex;

@@ -61,7 +61,7 @@ class LocalStorageText implements TextStorage {
 }
 
 const ICONS: Record<string, string> = {
-	'pen-line': '✎', pencil: '✏', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
+	'pen-line': '✎', pencil: '✏', 'pdf-ink-pencil': '✏', 'sliders-horizontal': '☰', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
 	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔', lasso: '◌', zap: 'ϟ', 'text-cursor': 'I',
 	'panel-left': '▤', 'file-plus-2': '⊕', hand: '✋', copy: '⧉', 'trash-2': '🗑', check: '✓',
 	'move-vertical': '↕', 'more-horizontal': '⋯', 'settings-2': '⚙', 'pencil-line': '✎', 'panel-top-open': '▔', 'panel-top-close': '▔',

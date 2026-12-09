@@ -1,5 +1,22 @@
-import type { InkTool } from '../model';
-import { EraserMode, formatWidth, isInkTool, Nib, PALETTES, sliderFromWidth, TOOL_IDS, TOOL_INFO, ToolId, ToolPrefs, widthFromSlider, WIDTHS } from '../prefs';
+import { DEFAULT_CONTRAST, InkTool } from '../model';
+import {
+	CONTRAST_MAX,
+	EraserMode,
+	formatWidth,
+	isInkTool,
+	Nib,
+	NIBS,
+	OPACITY_MIN,
+	PALETTES,
+	sliderFromWidth,
+	TOOL_IDS,
+	TOOL_INFO,
+	ToolId,
+	ToolPrefs,
+	widthFromSlider,
+	WIDTHS,
+} from '../prefs';
+import { drawStroke } from '../render';
 
 export type IconFn = (el: HTMLElement, name: string) => void;
 
@@ -10,6 +27,14 @@ export interface StyleActions {
 	setWidth(width: number, done: boolean): void;
 	setNib?(nib: Nib): void;
 	setEraserMode(mode: EraserMode): void;
+	/** Opens the opacity / thick–thin panel under the given button. */
+	openStyleMenu?(anchor: HTMLElement): void;
+}
+
+export interface StyleExtraActions {
+	/** `done` is false while a slider is being dragged. */
+	setOpacity(opacity: number, done: boolean): void;
+	setContrast(contrast: number, done: boolean): void;
 }
 
 export function iconButton(parent: HTMLElement, icon: IconFn, name: string, label: string, onClick: () => void): HTMLButtonElement {
@@ -54,7 +79,11 @@ export class StyleControls {
 	private modeButtons = new Map<EraserMode, HTMLElement>();
 	private nibButtons = new Map<Nib, HTMLElement>();
 
-	constructor(readonly el: HTMLElement, private readonly actions: StyleActions) {}
+	constructor(
+		readonly el: HTMLElement,
+		private readonly actions: StyleActions,
+		private readonly icon: IconFn = () => {},
+	) {}
 
 	update(prefs: ToolPrefs): void {
 		if (prefs.tool !== this.tool) this.build(prefs.tool);
@@ -93,7 +122,7 @@ export class StyleControls {
 
 		if (tool === 'pen' && this.actions.setNib) {
 			const nibs = g.createDiv({ cls: 'pdf-ink-nibs' });
-			for (const [nib, label, title] of [['ball', 'Ball', 'Ballpoint pen'], ['fountain', 'Fountain', 'Fountain pen: thick and thin strokes']] as const) {
+			for (const { nib, label, title } of NIBS) {
 				const b = nibs.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button', 'aria-label': title } });
 				b.addEventListener('click', (e) => {
 					e.preventDefault();
@@ -146,6 +175,11 @@ export class StyleControls {
 		slider.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
 		this.slider = slider;
 		this.widthLabel = sizes.createSpan({ cls: 'pdf-ink-width-label' });
+		const openMenu = this.actions.openStyleMenu;
+		if (openMenu) {
+			const more: HTMLButtonElement = iconButton(sizes, this.icon, 'sliders-horizontal', 'Opacity and more', () => openMenu(more));
+			more.addClass('pdf-ink-style-more');
+		}
 	}
 
 	private updateInk(prefs: ToolPrefs, tool: InkTool): void {
@@ -165,8 +199,83 @@ export class StyleControls {
 		}
 		for (const { el, width } of this.sizeButtons) el.toggleClass('is-active', Math.abs(width - style.width) < 0.01);
 		if (this.slider && document.activeElement !== this.slider) this.slider.value = String(sliderFromWidth(tool, style.width));
-		this.widthLabel?.setText(`${formatWidth(style.width)} pt`);
+		const opacity = style.opacity ?? 1;
+		this.widthLabel?.setText(`${formatWidth(style.width)} pt${opacity < 1 ? ` · ${Math.round(opacity * 100)}%` : ''}`);
 	}
+}
+
+/**
+ * Opacity, and the fountain pen's thick–thin, with a live preview stroke.
+ * Returns an update function to call whenever the prefs change.
+ */
+export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: StyleExtraActions): (prefs: ToolPrefs) => void {
+	const W = 220;
+	const H = 56;
+	const preview = parent.createEl('canvas', { cls: 'pdf-ink-style-preview', attr: { 'aria-hidden': 'true' } });
+	const d = Math.min(3, window.devicePixelRatio || 1);
+	preview.width = W * d;
+	preview.height = H * d;
+	preview.style.width = `${W}px`;
+	preview.style.height = `${H}px`;
+
+	const row = (label: string, from: string, to: string, min: number, max: number, onChange: (v: number, done: boolean) => void) => {
+		const wrap = parent.createDiv({ cls: 'pdf-ink-style-row' });
+		const head = wrap.createDiv({ cls: 'pdf-ink-style-head' });
+		head.createSpan({ cls: 'pdf-ink-style-label', text: label });
+		const value = head.createSpan({ cls: 'pdf-ink-style-value' });
+		const input = wrap.createEl('input', { cls: 'pdf-ink-style-slider', attr: { type: 'range', min: String(min), max: String(max), step: '1', 'aria-label': label } });
+		const ends = wrap.createDiv({ cls: 'pdf-ink-style-ends' });
+		ends.createSpan({ text: from });
+		ends.createSpan({ text: to });
+		input.addEventListener('input', () => onChange(Number(input.value), false));
+		input.addEventListener('change', () => onChange(Number(input.value), true));
+		input.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+		return { wrap, value, input };
+	};
+	const opacity = row('Opacity', 'See-through', 'Solid', Math.round(OPACITY_MIN * 100), 100, (v, done) => actions.setOpacity(v / 100, done));
+	const contrast = row('Thick–thin', 'Even', 'Calligraphic', 0, Math.round(CONTRAST_MAX * 100), (v, done) => actions.setContrast(v / 100, done));
+
+	return (prefs) => {
+		const style = prefs[tool];
+		const o = style.opacity ?? 1;
+		const c = style.contrast ?? DEFAULT_CONTRAST;
+		const fountain = tool === 'pen' && style.nib === 'fountain';
+		contrast.wrap.toggleClass('is-hidden', !fountain);
+		opacity.value.setText(`${Math.round(o * 100)}%`);
+		contrast.value.setText(`${Math.round(c * 100)}%`);
+		if (document.activeElement !== opacity.input) opacity.input.value = String(Math.round(o * 100));
+		if (document.activeElement !== contrast.input) contrast.input.value = String(Math.round(c * 100));
+
+		// A sample stroke in the current style: a loop and a wave, pressing harder in the middle.
+		const g = preview.getContext('2d');
+		if (!g) return;
+		g.setTransform(1, 0, 0, 1, 0, 0);
+		g.clearRect(0, 0, preview.width, preview.height);
+		const k = 1.35; // page points → CSS px, about an iPad page at fit width
+		g.setTransform(d * k, 0, 0, d * k, 0, 0);
+		const pts: number[] = [];
+		const n = 90;
+		for (let i = 0; i <= n; i++) {
+			const t = i / n;
+			const a = t * Math.PI * 3.2;
+			const x = 12 + t * 136 + (tool === 'highlighter' ? 0 : 7 * Math.sin(a));
+			const y = H / k / 2 + (tool === 'highlighter' ? 0 : -9 * Math.cos(a) * (0.6 + 0.4 * Math.sin(t * Math.PI)));
+			pts.push(x, y, 0.2 + 0.6 * Math.sin(t * Math.PI));
+		}
+		drawStroke(
+			g,
+			{
+				tool,
+				color: style.color,
+				width: style.width,
+				pts,
+				nib: tool === 'pen' && style.nib !== 'ball' ? style.nib : undefined,
+				contrast: fountain ? c : undefined,
+				opacity: o < 1 ? o : undefined,
+			},
+			false,
+		);
+	};
 }
 
 /**

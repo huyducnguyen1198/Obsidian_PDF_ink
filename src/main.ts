@@ -5,6 +5,7 @@ import { createNotebookPdf } from './notebook';
 import { ScribblePadModal } from './obsidian/scribble-modal';
 import { PdfInkView, VIEW_TYPE_BUILTIN_PDF, VIEW_TYPE_PDF_INK } from './obsidian/view';
 import { loadSettings, PdfInkSettings, PdfInkSettingTab } from './settings';
+import { registerIcons } from './obsidian/icons';
 
 interface CommandLike {
 	callback?: () => unknown;
@@ -29,6 +30,7 @@ export default class PdfInkPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		this.settings = loadSettings(await this.loadData());
+		registerIcons();
 
 		this.registerView(VIEW_TYPE_PDF_INK, (leaf) => new PdfInkView(leaf, this));
 		this.addSettingTab(new PdfInkSettingTab(this.app, this));

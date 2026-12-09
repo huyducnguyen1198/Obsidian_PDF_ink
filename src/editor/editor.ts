@@ -1,13 +1,13 @@
 import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
-import { Change, ChangeEffect, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
+import { Change, ChangeEffect, DEFAULT_CONTRAST, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
-import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
+import { EraserMode, isInkTool, Nib, NIBS, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
 import { InkStore, TextStorage } from '../store';
 import { drawTemplate, TEMPLATE_LABELS } from '../templates';
 import type { ScribbleSensitivity } from '../shapes';
-import { IconFn, Popover, StyleControls, ToolButtons } from './controls';
+import { buildStyleExtras, IconFn, Popover, StyleControls, ToolButtons } from './controls';
 import { FollowPalette } from './follow-palette';
 import { OutlineItem, Sidebar } from './sidebar';
 import { isSafeUrl, loadLinks, removeTextLayer, renderTextLayer, resolveDest, textLayerSupported } from './text';
@@ -252,6 +252,7 @@ export class PdfInkEditor {
 			setWidth: (w) => this.setStyle({ width: w }),
 			setNib: (n) => this.setNib(n),
 			setEraserMode: (m) => this.setEraserMode(m),
+			openStyleMenu: (anchor) => this.openStyleMenu(anchor),
 			undo: () => this.undo(),
 			redo: () => this.redo(),
 			zoomOut: () => this.zoomBy(1 / 1.25),
@@ -747,7 +748,7 @@ export class PdfInkEditor {
 		this.toast(TOOL_INFO[this.prefs.tool].label.split(':')[0]);
 	}
 
-	private setStyle(change: { color?: string; width?: number }): void {
+	private setStyle(change: { color?: string; width?: number; opacity?: number; contrast?: number }): void {
 		const tool = this.prefs.tool;
 		if (!isInkTool(tool)) return;
 		const style = this.prefs[tool];
@@ -756,10 +757,43 @@ export class PdfInkEditor {
 			if (!ALL_PALETTE_COLORS.includes(change.color.toLowerCase())) this.prefs.customColor[tool] = change.color;
 		}
 		if (change.width !== undefined) style.width = change.width;
+		if (change.opacity !== undefined) {
+			if (change.opacity >= 0.995) delete style.opacity;
+			else style.opacity = change.opacity;
+		}
+		if (change.contrast !== undefined) {
+			if (Math.abs(change.contrast - DEFAULT_CONTRAST) < 0.005) delete style.contrast;
+			else style.contrast = change.contrast;
+		}
 		this.prefsChanged();
 	}
 
-	private setNib(nib: 'ball' | 'fountain'): void {
+	/** Opacity, and thick–thin for the fountain pen, with a preview stroke. */
+	private openStyleMenu(anchor: HTMLElement): void {
+		if (this.menu?.el.hasClass('pdf-ink-style-menu')) {
+			this.menu.close();
+			return;
+		}
+		const tool = this.prefs.tool;
+		if (!isInkTool(tool)) return;
+		const pop = this.newMenu('pdf-ink-style-menu');
+		const nib = tool === 'pen' ? NIBS.find((n) => n.nib === (this.prefs.pen.nib ?? 'ball')) : undefined;
+		pop.el.createDiv({ cls: 'pdf-ink-menu-title', text: nib ? nib.title.split(':')[0] : TOOL_INFO[tool].label.split(':')[0] });
+		const update = buildStyleExtras(pop.el, tool, {
+			setOpacity: (o) => {
+				this.setStyle({ opacity: o });
+				update(this.prefs);
+			},
+			setContrast: (c) => {
+				this.setStyle({ contrast: c });
+				update(this.prefs);
+			},
+		});
+		update(this.prefs);
+		this.placeUnder(pop, anchor);
+	}
+
+	private setNib(nib: Nib): void {
 		this.prefs.pen.nib = nib;
 		this.prefsChanged();
 	}
@@ -1579,7 +1613,16 @@ export class PdfInkEditor {
 				const xb = round2(Math.max(xa, l.x2 - width / 2));
 				addStrokes.push({
 					page: slot.key,
-					stroke: { id: newId(), tool: 'highlighter', color, width, t: Date.now(), pts: xb > xa ? [xa, cy, 0.5, xb, cy, 0.5] : [xa, cy, 0.5], shape: 'line' },
+					stroke: {
+						id: newId(),
+						tool: 'highlighter',
+						color,
+						width,
+						t: Date.now(),
+						pts: xb > xa ? [xa, cy, 0.5, xb, cy, 0.5] : [xa, cy, 0.5],
+						shape: 'line',
+						...(this.prefs.highlighter.opacity !== undefined ? { opacity: this.prefs.highlighter.opacity } : {}),
+					},
 				});
 			}
 		}

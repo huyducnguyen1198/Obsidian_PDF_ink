@@ -37,7 +37,7 @@ export class Toolbar {
 		this.sidebarBtn = iconButton(pages, icon, 'panel-left', 'Pages and outline', () => actions.toggleSidebar());
 
 		this.tools = new ToolButtons(this.el.createDiv({ cls: 'pdf-ink-group' }), icon, actions);
-		this.style = new StyleControls(this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-style' }), actions);
+		this.style = new StyleControls(this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-style' }), actions, icon);
 
 		this.textGroup = this.el.createDiv({ cls: 'pdf-ink-group pdf-ink-text-actions' });
 		this.highlightBtn = this.textGroup.createEl('button', { cls: 'pdf-ink-chip', text: 'Highlight', attr: { type: 'button', 'aria-label': 'Highlight the selected text' } });

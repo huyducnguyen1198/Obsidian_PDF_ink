@@ -1,19 +1,32 @@
-import type { InkTool, PageTemplate } from './model';
+import { DEFAULT_CONTRAST, InkTool, PageTemplate } from './model';
 
 export type ToolId = InkTool | 'eraser' | 'lasso' | 'laser' | 'text';
 export type EraserMode = 'stroke' | 'partial';
 
 export const TOOL_IDS: ToolId[] = ['pen', 'pencil', 'highlighter', 'eraser', 'lasso', 'laser', 'text'];
 
-export type Nib = 'ball' | 'fountain';
+export type Nib = 'ball' | 'fountain' | 'brush';
+
+export const NIBS: { nib: Nib; label: string; title: string }[] = [
+	{ nib: 'ball', label: 'Ball', title: 'Ballpoint pen' },
+	{ nib: 'fountain', label: 'Fountain', title: 'Fountain pen: thick and thin strokes' },
+	{ nib: 'brush', label: 'Brush', title: 'Brush pen: press harder for a broader line' },
+];
 
 export interface ToolStyle {
 	color: string;
 	/** Stroke width in PDF points. */
 	width: number;
-	/** Pen only: ballpoint or fountain pen. */
+	/** Pen only: ballpoint, fountain or brush pen. */
 	nib?: Nib;
+	/** 0.1 … 1. Absent = opaque. */
+	opacity?: number;
+	/** Pen only, fountain nib: thick–thin contrast 0 … CONTRAST_MAX. Absent = DEFAULT_CONTRAST. */
+	contrast?: number;
 }
+
+export const OPACITY_MIN = 0.1;
+export const CONTRAST_MAX = 0.95;
 
 /** Last-used tool state; persisted in the plugin's data.json. */
 export interface ToolPrefs {
@@ -68,7 +81,8 @@ export function formatWidth(w: number): string {
 
 export const TOOL_INFO: Record<ToolId, { icon: string; label: string }> = {
 	pen: { icon: 'pen-line', label: 'Pen' },
-	pencil: { icon: 'pencil', label: 'Pencil: tilt it to shade' },
+	// A wooden pencil drawn for PDF Ink (registered in main.ts): Lucide's pencil looks just like its pen.
+	pencil: { icon: 'pdf-ink-pencil', label: 'Pencil: tilt it to shade' },
 	highlighter: { icon: 'highlighter', label: 'Highlighter' },
 	eraser: { icon: 'eraser', label: 'Eraser' },
 	lasso: { icon: 'lasso', label: 'Lasso: circle strokes to move, resize or recolour them' },
@@ -104,7 +118,9 @@ export function clonePrefs(p: Partial<ToolPrefs> | undefined): ToolPrefs {
 			width = (t === 'highlighter' ? [8, 13, 20] : [1.0, 1.6, 2.6])[raw.size] ?? width;
 		}
 		const out: ToolStyle = { color: typeof raw.color === 'string' ? raw.color : d[t].color, width: Math.min(hi, Math.max(lo, width)) };
-		if (t === 'pen') out.nib = raw.nib === 'fountain' ? 'fountain' : 'ball';
+		if (t === 'pen') out.nib = raw.nib === 'fountain' || raw.nib === 'brush' ? raw.nib : 'ball';
+		if (typeof raw.opacity === 'number' && raw.opacity < 1) out.opacity = Math.max(OPACITY_MIN, raw.opacity);
+		if (t === 'pen' && typeof raw.contrast === 'number' && raw.contrast !== DEFAULT_CONTRAST) out.contrast = Math.min(CONTRAST_MAX, Math.max(0, raw.contrast));
 		return out;
 	};
 	return {

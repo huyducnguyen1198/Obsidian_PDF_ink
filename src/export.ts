@@ -151,30 +151,28 @@ export async function exportAnnotatedPdf(input: ExportInput): Promise<Uint8Array
 
 		const ops: PDFOperator[] = [pushGraphicsState(), concatTransformationMatrix(...matrix)];
 		if (entry.kind === 'inserted') ops.push(...templateOps(entry.page.template, entry.page.w, entry.page.h));
-		const highlights = strokes.filter((s) => s.tool === 'highlighter');
-		if (highlights.length) {
-			const name = page.node.newExtGState('PdfInkMultiply', multiply);
-			ops.push(pushGraphicsState(), setGraphicsState(name));
-			for (const s of highlights) ops.push(...strokeOps(s));
-			ops.push(popGraphicsState());
-		}
-		const alphaNames = new Map<number, ReturnType<typeof page.node.newExtGState>>();
-		for (const s of strokes) {
-			if (s.tool === 'highlighter') continue;
-			if (s.tool !== 'pencil') {
-				ops.push(...strokeOps(s));
-				continue;
-			}
-			// Pencil: same opacity as on screen (the grain itself isn't exported).
-			const alpha = Math.round(pencilAlpha(s) * 20) / 20;
-			let name = alphaNames.get(alpha);
+		// Graphics states for blend mode and opacity, one per combination used on this page.
+		const states = new Map<string, ReturnType<typeof page.node.newExtGState>>();
+		const stateFor = (multiplyBlend: boolean, alpha: number) => {
+			const key = `${multiplyBlend ? 'M' : 'N'}${Math.round(alpha * 100)}`;
+			let name = states.get(key);
 			if (!name) {
-				const ref = doc.context.register(doc.context.obj({ Type: 'ExtGState', ca: alpha, CA: alpha }));
-				name = page.node.newExtGState(`PdfInkAlpha${Math.round(alpha * 100)}`, ref);
-				alphaNames.set(alpha, name);
+				const dict = multiplyBlend ? { Type: 'ExtGState', BM: 'Multiply', ca: alpha, CA: alpha } : { Type: 'ExtGState', ca: alpha, CA: alpha };
+				const ref = multiplyBlend && alpha >= 1 ? multiply : doc.context.register(doc.context.obj(dict));
+				name = page.node.newExtGState(multiplyBlend && alpha >= 1 ? 'PdfInkMultiply' : `PdfInk${key}`, ref);
+				states.set(key, name);
 			}
-			ops.push(pushGraphicsState(), setGraphicsState(name), ...strokeOps(s), popGraphicsState());
-		}
+			return name;
+		};
+		const paint = (s: InkStroke, multiplyBlend: boolean, alpha: number) => {
+			alpha = Math.round(alpha * 20) / 20;
+			if (!multiplyBlend && alpha >= 1) ops.push(...strokeOps(s));
+			else ops.push(pushGraphicsState(), setGraphicsState(stateFor(multiplyBlend, alpha)), ...strokeOps(s), popGraphicsState());
+		};
+		// Highlighters first, multiplied, so they sit under the handwriting.
+		for (const s of strokes) if (s.tool === 'highlighter') paint(s, true, s.opacity ?? 1);
+		// Pencil: same opacity as on screen (the grain itself isn't exported).
+		for (const s of strokes) if (s.tool !== 'highlighter') paint(s, false, (s.tool === 'pencil' ? pencilAlpha(s) : 1) * (s.opacity ?? 1));
 		ops.push(popGraphicsState());
 		page.pushOperators(...ops);
 	}

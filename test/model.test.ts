@@ -742,3 +742,72 @@ describe('ink prediction', () => {
 	});
 });
 
+
+describe('brush, thick–thin and opacity (format v3)', () => {
+	it('writes format v2 until a v3 feature is used, then v3', () => {
+		const plain = serializeInk(data([['1', [stroke('a'), { ...stroke('f'), nib: 'fountain' }]]]));
+		expect(JSON.parse(plain).version).toBe(2);
+		for (const extra of [{ nib: 'brush' as const }, { opacity: 0.5 }, { nib: 'fountain' as const, contrast: 0.4 }]) {
+			expect(JSON.parse(serializeInk(data([['1', [{ ...stroke('x'), ...extra }]]]))).version).toBe(3);
+		}
+	});
+
+	it('keeps brush, contrast and opacity through save and load', () => {
+		const text = serializeInk(
+			data([['1', [{ ...stroke('b'), nib: 'brush', opacity: 0.4 }, { ...stroke('f'), nib: 'fountain', contrast: 0.3 }, { ...stroke('h'), tool: 'highlighter', opacity: 0.6 }]]]),
+		);
+		const [b, f, h] = parseInk(text).strokes.get('1')!;
+		expect([b.nib, b.opacity]).toEqual(['brush', 0.4]);
+		expect([f.nib, f.contrast, f.opacity]).toEqual(['fountain', 0.3, undefined]);
+		expect(h.opacity).toBe(0.6);
+	});
+
+	it('cleans odd values and refuses formats newer than v3', () => {
+		const text = serializeInk(data([['1', [stroke('a')]]])).replace('"version": 2', '"version": 3');
+		const raw = JSON.parse(text);
+		raw.pages['1'][0] = { ...raw.pages['1'][0], nib: 'quill', contrast: 7, opacity: 1.5 };
+		const [s] = parseInk(JSON.stringify(raw)).strokes.get('1')!;
+		expect([s.nib, s.contrast, s.opacity]).toEqual([undefined, 1, undefined]);
+		raw.version = 4;
+		expect(() => parseInk(JSON.stringify(raw))).toThrow(IncompatibleInkVersionError);
+	});
+
+	it('brush: pressing harder draws a much broader line', async () => {
+		const { penOutline } = await import('../src/render');
+		const spread = (pressure: number) => {
+			const pts: number[] = [];
+			for (let i = 0; i <= 40; i++) pts.push(100 + i, 100, pressure);
+			const ys = penOutline({ tool: 'pen', color: '#000', width: 3, pts, nib: 'brush' })
+				.filter(([x]) => Math.abs(x - 120) < 2)
+				.map(([, y]) => y);
+			return Math.max(...ys) - Math.min(...ys);
+		};
+		expect(spread(0.95)).toBeGreaterThan(spread(0.1) * 4);
+		expect(spread(0.95)).toBeGreaterThan(3 * 1.5); // well past the nominal width
+	});
+
+	it('fountain thick–thin: 0 is an even line, high contrast makes hairlines', async () => {
+		const { penOutline } = await import('../src/render');
+		const widthOf = (dx: number, dy: number, contrast: number) => {
+			const pts: number[] = [];
+			for (let i = 0; i <= 40; i++) pts.push(100 + dx * i, 100 + dy * i, 0.5);
+			const outline = penOutline({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain', contrast });
+			const len = Math.hypot(dx, dy);
+			const mid = outline.filter(([x, y]) => Math.abs(((x - (100 + dx * 20)) * dx) / len + ((y - (100 + dy * 20)) * dy) / len) < 3);
+			const proj = mid.map(([x, y]) => (x * -dy) / len + (y * dx) / len);
+			return Math.max(...proj) - Math.min(...proj);
+		};
+		const ratio = (c: number) => widthOf(2, 2, c) / widthOf(2, -2, c); // across the nib ÷ along it
+		expect(ratio(0)).toBeCloseTo(1, 1);
+		expect(ratio(0.95)).toBeGreaterThan(ratio(0.8));
+		expect(ratio(0.8)).toBeGreaterThan(ratio(0.4));
+	});
+
+	it('remembers the brush, opacity and thick–thin in the preferences', async () => {
+		const { clonePrefs } = await import('../src/prefs');
+		const p = clonePrefs({ pen: { color: '#000000', width: 1.2, nib: 'brush', opacity: 0.5, contrast: 0.3 }, highlighter: { color: '#ffe66d', width: 13, opacity: 0.02 } } as never);
+		expect([p.pen.nib, p.pen.opacity, p.pen.contrast]).toEqual(['brush', 0.5, 0.3]);
+		expect(p.highlighter.opacity).toBe(0.1); // never invisible
+		expect(clonePrefs({ pen: { color: '#000000', width: 1.2, nib: 'crayon' } } as never).pen.nib).toBe('ball');
+	});
+});
