@@ -1,9 +1,10 @@
-import { DEFAULT_CONTRAST, InkTool } from '../model';
+import { DEFAULT_CONTRAST, InkTool, LineDash } from '../model';
 import {
 	CONTRAST_MAX,
 	EraserMode,
 	formatWidth,
 	isInkTool,
+	LINE_STYLES,
 	Nib,
 	NIBS,
 	OPACITY_MIN,
@@ -36,6 +37,7 @@ export interface StyleExtraActions {
 	/** `done` is false while a slider is being dragged. */
 	setWidth(width: number, done: boolean): void;
 	setNib(nib: Nib): void;
+	setDash(dash: LineDash | undefined): void;
 	setOpacity(opacity: number, done: boolean): void;
 	setContrast(contrast: number, done: boolean): void;
 }
@@ -47,6 +49,8 @@ export function styleSummary(prefs: ToolPrefs, tool: InkTool): string {
 	if (tool === 'pen') parts.push(NIBS.find((n) => n.nib === (style.nib ?? 'ball'))?.label ?? 'Ball');
 	parts.push(`${formatWidth(style.width)} pt`);
 	if ((style.opacity ?? 1) < 1) parts.push(`${Math.round((style.opacity ?? 1) * 100)}%`);
+	const line = LINE_STYLES.find((l) => l.dash === style.dash);
+	if (line?.mark) parts.push(line.mark);
 	return parts.join(' · ');
 }
 
@@ -263,6 +267,18 @@ export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: St
 			nibButtons.set(nib, b);
 		}
 	}
+	const lineButtons = new Map<LineDash | undefined, HTMLElement>();
+	const lines = parent.createDiv({ cls: 'pdf-ink-menu-row pdf-ink-style-lines' });
+	for (const { dash, label } of LINE_STYLES) {
+		const b = lines.createEl('button', { cls: 'pdf-ink-chip pdf-ink-line-chip', attr: { type: 'button', 'aria-label': `${label} line` } });
+		b.createSpan({ cls: `pdf-ink-line-sample is-${dash ?? 'solid'}` });
+		b.createSpan({ text: label });
+		b.addEventListener('click', (e) => {
+			e.preventDefault();
+			actions.setDash(dash);
+		});
+		lineButtons.set(dash, b);
+	}
 	const d = Math.min(3, window.devicePixelRatio || 1);
 	preview.width = W * d;
 	preview.height = H * d;
@@ -296,6 +312,7 @@ export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: St
 		const nib = NIBS.find((n) => n.nib === (style.nib ?? 'ball'));
 		title.setText(tool === 'pen' && nib ? nib.title.split(':')[0] : TOOL_INFO[tool].label.split(':')[0]);
 		for (const [n, b] of nibButtons) b.toggleClass('is-active', n === (style.nib ?? 'ball'));
+		for (const [d, b] of lineButtons) b.toggleClass('is-active', d === style.dash);
 		width.value.setText(`${formatWidth(style.width)} pt`);
 		if (document.activeElement !== width.input) width.input.value = String(sliderFromWidth(tool, style.width));
 		opacity.value.setText(`${Math.round(o * 100)}%`);
@@ -329,6 +346,7 @@ export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: St
 				nib: tool === 'pen' && style.nib !== 'ball' ? style.nib : undefined,
 				contrast: fountain ? c : undefined,
 				opacity: o < 1 ? o : undefined,
+				dash: style.dash,
 			},
 			false,
 		);

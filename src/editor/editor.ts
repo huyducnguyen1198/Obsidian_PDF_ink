@@ -1,6 +1,6 @@
 import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
-import { Change, ChangeEffect, DEFAULT_CONTRAST, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
+import { Change, ChangeEffect, DEFAULT_CONTRAST, InkDocument, LineDash, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
 import { EraserMode, isInkTool, Nib, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
@@ -772,7 +772,7 @@ export class PdfInkEditor {
 		this.toast(TOOL_INFO[this.prefs.tool].label.split(':')[0]);
 	}
 
-	private setStyle(change: { color?: string; width?: number; opacity?: number; contrast?: number }): void {
+	private setStyle(change: { color?: string; width?: number; opacity?: number; contrast?: number; dash?: LineDash | null }): void {
 		const tool = this.prefs.tool;
 		if (!isInkTool(tool)) return;
 		const style = this.prefs[tool];
@@ -788,6 +788,10 @@ export class PdfInkEditor {
 		if (change.contrast !== undefined) {
 			if (Math.abs(change.contrast - DEFAULT_CONTRAST) < 0.005) delete style.contrast;
 			else style.contrast = change.contrast;
+		}
+		if (change.dash !== undefined) {
+			if (change.dash) style.dash = change.dash;
+			else delete style.dash;
 		}
 		this.prefsChanged();
 	}
@@ -808,6 +812,10 @@ export class PdfInkEditor {
 			},
 			setNib: (n) => {
 				this.setNib(n);
+				update(this.prefs);
+			},
+			setDash: (d) => {
+				this.setStyle({ dash: d ?? null });
 				update(this.prefs);
 			},
 			setOpacity: (o) => {

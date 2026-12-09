@@ -53,7 +53,7 @@ src/editor/scribble-pad.ts    "Practise scribble to erase" pad (also logs sample
 src/editor/text.ts         PDF text layer (select/highlight) and links
 src/editor/tools/          one file per tool: ink (pen/highlighter + shapes + scribble-erase),
                            eraser (whole/partial), lasso, laser
-src/model.ts               strokes, inserted pages, file format (v2/v3), Change/undo, 3-way merge
+src/model.ts               strokes, inserted pages, file format (v2–v4), Change/undo, 3-way merge
 src/pages.ts               page order with inserted pages
 src/store.ts               load → merge → save cycle (queued; never drops strokes)
 src/render.ts              stroke drawing (perfect-freehand at 8 units/pt; dots as blots), shared with export
@@ -91,11 +91,13 @@ flat list of `x, y, pressure` triples. Format v2 (PDF Ink 0.2) adds:
   and `"tool": "pencil"` with an optional `"tilt"` array (0 flat … 1 upright, one per point).
 
 Format v3 (PDF Ink 0.7) adds `"nib": "brush"`, `"opacity"` (0–1, absent = solid) and,
-for fountain strokes, `"contrast"` (thick–thin, 0 even … 1; absent = 0.8). A file is
-written as v3 only when it uses one of these, so older versions keep reading the rest.
+for fountain strokes, `"contrast"` (thick–thin, 0 even … 1; absent = 0.8). Format v4
+(PDF Ink 0.9) adds `"dash": "dash" | "dot"` (drawn at an even width along a smoothed
+centre line; absent = solid). A file is written in the lowest version that holds it,
+so older versions keep reading the rest.
 
 v0.2 reads v1 files and upgrades them on the next save. Older versions open files in
-a newer format read-only (v0.1 with v2, v0.2–0.6 with v3), so they never overwrite them. Full description in
+a newer format read-only (v0.1 with v2, v0.2–0.6 with v3, v0.7–0.8 with v4), so they never overwrite them. Full description in
 [research.md §5](research.md#5-design-of-v1).
 
 ## Releasing

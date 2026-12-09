@@ -14,6 +14,7 @@ import {
 	pushGraphicsState,
 	setFillingRgbColor,
 	setGraphicsState,
+	setDashPattern,
 	setLineCap,
 	setLineJoin,
 	setLineWidth,
@@ -22,7 +23,7 @@ import {
 } from 'pdf-lib';
 import type { InkStroke } from './model';
 import type { PageEntry } from './pages';
-import { isOutlined, pencilAlpha, penOutline, traceOutline, tracePolyline } from './render';
+import { centerline, dashPattern, isOutlined, pencilAlpha, penOutline, traceOutline, tracePolyline } from './render';
 import { templateMarks } from './templates';
 
 export interface ExportInput {
@@ -91,12 +92,14 @@ function strokeOps(s: InkStroke): PDFOperator[] {
 		else traceOutline(outline, path.move, path.line, path.quad);
 		return [setFillingRgbColor(r, g, b), ...path.ops, closePath(), fill()];
 	}
-	tracePolyline(s.pts, path.move, path.line, path.quad, !s.shape);
+	tracePolyline(centerline(s), path.move, path.line, path.quad, !s.shape);
+	const dash = dashPattern(s);
 	return [
 		setStrokingRgbColor(r, g, b),
 		setLineWidth(s.width),
 		setLineCap(LineCapStyle.Round),
 		setLineJoin(LineJoinStyle.Round),
+		setDashPattern(dash ?? [], 0),
 		...path.ops,
 		stroke(),
 	];

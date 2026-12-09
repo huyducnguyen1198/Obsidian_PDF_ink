@@ -763,13 +763,13 @@ describe('brush, thick–thin and opacity (format v3)', () => {
 		expect(h.opacity).toBe(0.6);
 	});
 
-	it('cleans odd values and refuses formats newer than v3', () => {
+	it('cleans odd values and refuses formats newer than it knows', () => {
 		const text = serializeInk(data([['1', [stroke('a')]]])).replace('"version": 2', '"version": 3');
 		const raw = JSON.parse(text);
 		raw.pages['1'][0] = { ...raw.pages['1'][0], nib: 'quill', contrast: 7, opacity: 1.5 };
 		const [s] = parseInk(JSON.stringify(raw)).strokes.get('1')!;
 		expect([s.nib, s.contrast, s.opacity]).toEqual([undefined, 1, undefined]);
-		raw.version = 4;
+		raw.version = 5;
 		expect(() => parseInk(JSON.stringify(raw))).toThrow(IncompatibleInkVersionError);
 	});
 
@@ -864,5 +864,55 @@ describe('fountain pen at the start and end of a stroke (0.8.1)', () => {
 		expect(predictAhead(samples, 1020, { pxPerUnit: 1 })).toEqual([]);
 		const later = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 4, y: 50, t: 1000 + i * 8 }));
 		expect(predictAhead(later, 1044, { pxPerUnit: 1 }).length).toBeGreaterThan(0);
+	});
+});
+
+describe('dashed and dotted lines (format v4)', () => {
+	it('saves as v4 only when a dashed or dotted line is used, and keeps the style', () => {
+		expect(JSON.parse(serializeInk(data([['1', [{ ...stroke('a'), nib: 'brush' }]]]))).version).toBe(3);
+		const text = serializeInk(data([['1', [{ ...stroke('d'), dash: 'dash' }, { ...stroke('o'), tool: 'highlighter', dash: 'dot' }, { ...stroke('s'), shape: 'rect', dash: 'dash' }]]]));
+		expect(JSON.parse(text).version).toBe(4);
+		expect(parseInk(text).strokes.get('1')!.map((s) => s.dash)).toEqual(['dash', 'dot', 'dash']);
+		const raw = JSON.parse(text);
+		raw.pages['1'][0].dash = 'wavy';
+		expect(parseInk(JSON.stringify(raw)).strokes.get('1')![0].dash).toBeUndefined();
+	});
+
+	it('draws dashed strokes as an even line with a dash pattern that scales with the width', async () => {
+		const { dashPattern, isOutlined } = await import('../src/render');
+		expect(isOutlined({ ...stroke('p'), dash: 'dash' })).toBe(false);
+		expect(isOutlined(stroke('p'))).toBe(true);
+		expect(dashPattern(stroke('p'))).toBeNull();
+		const thin = dashPattern({ width: 0.2, dash: 'dash' })!;
+		const thick = dashPattern({ width: 6, dash: 'dash' })!;
+		expect(thin[0]).toBeGreaterThanOrEqual(2); // a hair-thin line still shows dashes, not a grey blur
+		expect(thick[0]).toBeCloseTo(12);
+		const dots = dashPattern({ width: 2, dash: 'dot' })!;
+		expect(dots[0]).toBe(0); // zero-length dashes with round caps = dots
+		expect(dots[1]).toBeGreaterThan(2); // spaced more than a dot apart
+	});
+
+	it('smooths the pixel stair-steps out of a dashed line but keeps its ends', async () => {
+		const { centerline } = await import('../src/render');
+		const q = 0.23;
+		const pts: number[] = [];
+		for (let d = 0; d <= 30; d += 0.25) pts.push(Math.round((100 + d * Math.cos(0.4)) / q) * q, Math.round((100 + d * Math.sin(0.4)) / q) * q, 0.3);
+		const line = centerline({ tool: 'pen', color: '#000', width: 1.2, pts, dash: 'dash' });
+		const off = (p: number[]) => {
+			let worst = 0;
+			const x0 = p[0], y0 = p[1];
+			for (let i = 3; i + 3 < p.length; i += 3) worst = Math.max(worst, Math.abs((p[i] - x0) * Math.sin(0.4) - (p[i + 1] - y0) * Math.cos(0.4)));
+			return worst;
+		};
+		expect(off(line)).toBeLessThan(off(pts) * 0.6);
+		expect(line.slice(0, 2)).toEqual(pts.slice(0, 2));
+		expect(line.slice(-3, -1)).toEqual(pts.slice(-3, -1));
+	});
+
+	it('remembers the line style per tool', async () => {
+		const { clonePrefs } = await import('../src/prefs');
+		const p = clonePrefs({ pen: { color: '#000000', width: 1.2, dash: 'dot' }, highlighter: { color: '#ffe66d', width: 13, dash: 'zigzag' } } as never);
+		expect(p.pen.dash).toBe('dot');
+		expect(p.highlighter.dash).toBeUndefined();
 	});
 });

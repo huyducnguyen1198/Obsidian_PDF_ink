@@ -1,4 +1,4 @@
-import { DEFAULT_CONTRAST, InkTool, PageTemplate } from './model';
+import { DEFAULT_CONTRAST, InkTool, LineDash, PageTemplate } from './model';
 
 export type ToolId = InkTool | 'eraser' | 'lasso' | 'laser' | 'text';
 export type EraserMode = 'stroke' | 'partial';
@@ -23,7 +23,15 @@ export interface ToolStyle {
 	opacity?: number;
 	/** Pen only, fountain nib: thick–thin contrast 0 … CONTRAST_MAX. Absent = DEFAULT_CONTRAST. */
 	contrast?: number;
+	/** Dashed or dotted line. Absent = solid. */
+	dash?: LineDash;
 }
+
+export const LINE_STYLES: { dash: LineDash | undefined; label: string; mark: string }[] = [
+	{ dash: undefined, label: 'Solid', mark: '' },
+	{ dash: 'dash', label: 'Dashed', mark: '– –' },
+	{ dash: 'dot', label: 'Dotted', mark: '···' },
+];
 
 export const OPACITY_MIN = 0.1;
 export const CONTRAST_MAX = 0.95;
@@ -121,6 +129,7 @@ export function clonePrefs(p: Partial<ToolPrefs> | undefined): ToolPrefs {
 		if (t === 'pen') out.nib = raw.nib === 'fountain' || raw.nib === 'brush' ? raw.nib : 'ball';
 		if (typeof raw.opacity === 'number' && raw.opacity < 1) out.opacity = Math.max(OPACITY_MIN, raw.opacity);
 		if (t === 'pen' && typeof raw.contrast === 'number' && raw.contrast !== DEFAULT_CONTRAST) out.contrast = Math.min(CONTRAST_MAX, Math.max(0, raw.contrast));
+		if (raw.dash === 'dash' || raw.dash === 'dot') out.dash = raw.dash;
 		return out;
 	};
 	return {

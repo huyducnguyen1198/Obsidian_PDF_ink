@@ -5,6 +5,7 @@
 // added pages, sidebar/outline, links, text highlight, export, reopen).
 import esbuild from 'esbuild';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 import { chromium } from 'playwright-core';
 
 const shots = process.argv[2] ?? 'test-results';
@@ -736,6 +737,73 @@ try {
 	await closeMenu();
 	await nib('Ballpoint pen');
 	check((await page.evaluate(() => window.__ink.editor.prefs.pen.contrast)) === undefined, 'thick–thin back at the default is not stored');
+
+	// --- v0.9: dashed and dotted lines, for strokes and snapped shapes
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await tool('Pen');
+	await nib('Ballpoint pen');
+	await openStyleMenu();
+	check((await page.locator('.pdf-ink-style-menu .pdf-ink-line-chip').count()) === 3, 'the pen panel offers solid, dashed and dotted lines');
+	await page.locator('.pdf-ink-style-menu button[aria-label="Dashed line"]').click();
+	await closeMenu();
+	check((await chipText()).includes('– –'), 'the toolbar chip shows a dashed line is on');
+	const dashTop = await freeStrip(120);
+	const dashLine = Array.from({ length: 50 }, (_, j) => [110 + j * 3.2, dashTop + 15, 0.4]);
+	await pencil(0, dashLine);
+	await settle();
+	const dashed = await strokeAt(dashTop);
+	check(dashed?.dash === 'dash', 'a dashed stroke is saved as dashed');
+	// along the line: inked, then a gap, then inked again
+	const runs = await page.evaluate((top) => {
+		const c = document.querySelector('.pdf-ink-page canvas.pdf-ink-ink');
+		const s = c.width / 595;
+		const row = c.getContext('2d').getImageData(Math.floor(110 * s), Math.round((top + 15) * s), Math.ceil(150 * s), 1).data;
+		let changes = 0;
+		let prev = row[3] > 60;
+		for (let i = 7; i < row.length; i += 4) {
+			const on = row[i] > 60;
+			if (on !== prev) changes++;
+			prev = on;
+		}
+		return changes;
+	}, dashTop);
+	check(runs >= 20, `and is drawn with gaps (${runs / 2} dashes along 150 pt)`);
+	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version === 4, 'a file with dashed lines is saved as format v4');
+	// hold still at the end of a box: it snaps to a dashed rectangle
+	await openStyleMenu();
+	await page.locator('.pdf-ink-style-menu button[aria-label="Dotted line"]').click();
+	await closeMenu();
+	const boxTop = await freeStrip(dashTop + 30);
+	const box = [];
+	for (const [a, b] of [[110, boxTop + 2], [200, boxTop + 3], [199, boxTop + 28], [111, boxTop + 27], [110, boxTop + 2]]) {
+		const last = box[box.length - 1] ?? [a, b, 0.4];
+		for (let j = 1; j <= 12; j++) box.push([last[0] + ((a - last[0]) * j) / 12, last[1] + ((b - last[1]) * j) / 12, 0.4]);
+	}
+	await pencil(0, box.slice(1), { holdEnd: 700 });
+	await settle();
+	const snapped = (await allStrokes()).find((st) => st.shape && Math.abs(st.pts[1] - (boxTop + 2)) < 6);
+	check(snapped?.dash === 'dot' && snapped.shape === 'rect', `a shape snapped while dotted stays dotted (${snapped?.shape}, ${snapped?.dash})`);
+	const pdfBytes = Buffer.from(await page.evaluate(async () => Array.from(await window.__ink.editor.exportAnnotated(window.__ink.data.slice(0)))));
+	writeFileSync(`${shots}/exported-dashes.pdf`, pdfBytes);
+	// Page content is compressed: inflate every stream and look for a dash pattern operator.
+	const raw = pdfBytes.toString('latin1');
+	let contents = '';
+	for (const m of raw.matchAll(/stream\r?\n/g)) {
+		const start = m.index + m[0].length;
+		const end = raw.indexOf('endstream', start);
+		try {
+			contents += inflateSync(pdfBytes.subarray(start, end)).toString('latin1');
+		} catch {
+			/* not a flate stream */
+		}
+	}
+	check(/\[[\d. ]+\] 0 d/.test(contents), 'the exported PDF keeps dashes (dash pattern in the page)');
+	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v9-dashes.png` });
+	await openStyleMenu();
+	await page.locator('.pdf-ink-style-menu button[aria-label="Solid line"]').click();
+	await closeMenu();
+	check((await page.evaluate(() => window.__ink.editor.prefs.pen.dash)) === undefined, 'back to solid');
 
 	// --- v0.8: one-row toolbar (no jumping), » menu, tap the pen again for its settings
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));

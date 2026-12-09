@@ -21,6 +21,7 @@ other devices along with the rest of your vault.
 - ✏️ **Pencil** with a graphite grain: hold it upright for fine lines, tilt it over to shade
 - 🖍️ **Highlighter** that sits under your writing
 - 📏 **Any width,** from hair-thin 0.1 pt up: 3 quick sizes plus a slider, and **opacity** for every pen, pencil and highlighter
+- ➖ **Dashed or dotted lines** for any pen, the pencil and the highlighter, including shapes you snap (dashed boxes, dotted circles, dashed straight lines)
 - 🧽 **Eraser:** whole strokes, or **partial** (erase just the part you touch)
 - ✍️ **Scribble to erase:** scribble quickly back and forth (4 times) over writing with the pen; no need to switch tools (tuned on real iPad handwriting, by stroke length and speed, so normal writing isn't mistaken for a scribble)
 - 👆 **Tap → eraser:** tap the Pencil three times (or twice; your choice) on one spot, erase, lift, and you're back to your pen
@@ -92,6 +93,7 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 | Very thin (or thick) lines | Tap the width chip (e.g. *Ball · 1.2 pt*), or tap the pen you're holding again → *Width* slider |
 | Fountain or brush pen | Width chip → **Fountain** or **Brush** (next to Ball). Fountain: turn your hand to move the thick and thin strokes. Brush: press harder for a broader line |
 | See-through ink, or more / less thick–thin | Width chip → *Opacity* for any pen, and *Thick–thin* for the fountain pen, with a preview |
+| Dashed or dotted line | Width chip → **Dashed** or **Dotted** (next to Solid). Hold still at the end of a line, box or circle to snap it into a clean dashed shape |
 | A button is missing from the toolbar | On a narrow screen it's behind **»** at the right end (the bar stays one row, so the page never jumps) |
 | Shade like a pencil | Pencil tool (the wooden pencil, between the pen and the highlighter) → tilt the Apple Pencil over |
 | New notebook | iPad: **+** → **New note**. Anywhere: ribbon 📓, command "New notebook (PDF)", or right-click a folder |
@@ -141,6 +143,7 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
 - [x] **v0.7:** brush pen · opacity · fountain thick–thin control · a pencil icon that looks like a pencil
 - [x] **v0.8:** pen palette at 2 o'clock that follows, waits and hides with the Pencil · one-row toolbar with a » menu ·
   0.8.1: fountain pen strokes land blunt and end firm (no fading tips), steady thick–thin on slow strokes
+- [x] **v0.9:** dashed and dotted lines, for strokes and snapped shapes (kept in PDF export)
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

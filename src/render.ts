@@ -2,7 +2,7 @@ import { getStrokeOutlinePoints, getStrokePoints, StrokeOptions } from 'perfect-
 import { DEFAULT_CONTRAST, InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
-export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt' | 'contrast' | 'opacity'>;
+export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt' | 'contrast' | 'opacity' | 'dash'>;
 
 const PEN_OPTIONS: StrokeOptions = {
 	thinning: 0.55,
@@ -23,7 +23,60 @@ function toPointArray(pts: readonly number[]): number[][] {
 
 /** Strokes drawn as a filled, pressure-sensitive outline (pen and pencil handwriting). */
 export function isOutlined(stroke: DrawableStroke): boolean {
-	return (stroke.tool === 'pen' || stroke.tool === 'pencil') && !stroke.shape;
+	return (stroke.tool === 'pen' || stroke.tool === 'pencil') && !stroke.shape && !stroke.dash;
+}
+
+/**
+ * Dash pattern (page units) for a dashed or dotted stroke, drawn with round caps.
+ * It scales with the width, with a floor so hair-thin lines still read as dashed.
+ * Round caps add half a width to each end of a dash, hence the width in the gaps.
+ */
+export function dashPattern(stroke: Pick<DrawableStroke, 'dash' | 'width'>): number[] | null {
+	const w = stroke.width;
+	if (stroke.dash === 'dash') return [Math.max(2 * w, 2.4), Math.max(3 * w, 2.2 + w)];
+	if (stroke.dash === 'dot') return [0, Math.max(2.2 * w, 1.4 + w)];
+	return null;
+}
+
+/** Positions are smoothed over this much stroke length for a dashed or dotted line (pt). */
+const CENTERLINE_SIGMA_PT = 0.6;
+
+/**
+ * The line a constant-width stroke is drawn along. Shapes and highlighters use their
+ * points as they are; a dashed or dotted freehand stroke is smoothed first, since the
+ * iPad reports the Pencil on a pixel grid and dashes would show every stair-step.
+ * The ends stay where they were.
+ */
+export function centerline(stroke: DrawableStroke): number[] {
+	if (!stroke.dash || stroke.shape) return stroke.pts as number[];
+	const pts = withoutHooks(stroke).pts;
+	const n = Math.floor(pts.length / 3);
+	const out = pts.slice();
+	if (n < 3) return out;
+	const s = arcLengths(pts, n);
+	const sigma = CENTERLINE_SIGMA_PT;
+	let lo = 0;
+	let hi = 0;
+	for (let i = 1; i < n - 1; i++) {
+		// A symmetric window, shrinking towards the ends, so the line still reaches them.
+		const reach = Math.min(2.5 * sigma, s[i], s[n - 1] - s[i]);
+		while (s[i] - s[lo] > reach) lo++;
+		if (hi < i) hi = i;
+		while (hi + 1 < n && s[hi + 1] - s[i] <= reach) hi++;
+		while (hi > i && s[hi] - s[i] > reach) hi--;
+		let sw = 0;
+		let sx = 0;
+		let sy = 0;
+		for (let j = lo; j <= hi; j++) {
+			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
+			sw += w;
+			sx += w * pts[j * 3];
+			sy += w * pts[j * 3 + 1];
+		}
+		out[i * 3] = sx / sw;
+		out[i * 3 + 1] = sy / sw;
+	}
+	return out;
 }
 
 /** Fountain pen nib held at 45°: thin when moving along the nib edge, thick across it. */
@@ -389,8 +442,8 @@ function buildPath(stroke: DrawableStroke): Path2D {
 		traceOutline(outline, move, line, quad);
 		path.closePath();
 	} else {
-		// Highlighter, shapes and straight lines: constant-width centre line.
-		tracePolyline(stroke.pts, move, line, quad, !stroke.shape);
+		// Highlighter, shapes, dashed/dotted lines: constant-width centre line.
+		tracePolyline(centerline(stroke), move, line, quad, !stroke.shape);
 	}
 	return path;
 }
@@ -482,11 +535,7 @@ function paintStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, fini
 			ctx.fillStyle = fill;
 			ctx.fill(path);
 		} else {
-			ctx.strokeStyle = fill;
-			ctx.lineWidth = stroke.width;
-			ctx.lineCap = 'round';
-			ctx.lineJoin = 'round';
-			ctx.stroke(path);
+			strokeLine(ctx, path, stroke, fill);
 		}
 		ctx.restore();
 		return;
@@ -495,12 +544,23 @@ function paintStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, fini
 		ctx.fillStyle = stroke.color;
 		ctx.fill(path);
 	} else {
-		ctx.strokeStyle = stroke.color;
-		ctx.lineWidth = stroke.width;
-		ctx.lineCap = 'round';
-		ctx.lineJoin = 'round';
-		ctx.stroke(path);
+		strokeLine(ctx, path, stroke, stroke.color);
 	}
+}
+
+/** A constant-width line (highlighter, shape, dashed or dotted stroke). */
+function strokeLine(ctx: CanvasRenderingContext2D, path: Path2D, stroke: DrawableStroke, style: string | CanvasPattern): void {
+	ctx.strokeStyle = style;
+	ctx.lineWidth = stroke.width;
+	ctx.lineCap = 'round';
+	ctx.lineJoin = 'round';
+	const dash = dashPattern(stroke);
+	if (dash) {
+		ctx.setLineDash(dash);
+		ctx.lineDashOffset = 0;
+	}
+	ctx.stroke(path);
+	if (dash) ctx.setLineDash([]);
 }
 
 /** Draws a page's strokes: highlighters first so they sit under the handwriting. */

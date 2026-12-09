@@ -1,5 +1,5 @@
 import { eraserHitsStroke, strokeBounds } from '../../geometry';
-import { DEFAULT_CONTRAST, InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
+import { DEFAULT_CONTRAST, InkStroke, InkTool, LineDash, newId, RemovedStroke, ShapeKind } from '../../model';
 import { drawStroke } from '../../render';
 import { predictAhead, TimedPoint } from '../../predict';
 import { isScribble, recognizeShape, straightLine } from '../../shapes';
@@ -16,6 +16,7 @@ interface LiveStroke {
 	nibAngle?: number;
 	contrast?: number;
 	opacity?: number;
+	dash?: LineDash;
 	tilt?: number[];
 }
 
@@ -36,6 +37,7 @@ function toStroke(live: LiveStroke): InkStroke {
 		if (live.contrast !== undefined) stroke.contrast = live.contrast;
 	}
 	if (live.opacity !== undefined) stroke.opacity = live.opacity;
+	if (live.dash) stroke.dash = live.dash;
 	if (live.tilt && live.tilt.length === live.pts.length / 3) stroke.tilt = live.tilt;
 	return stroke;
 }
@@ -69,6 +71,7 @@ export class InkHandler implements ToolHandler {
 		if (this.tool === 'pen' && (style.nib === 'fountain' || style.nib === 'brush')) this.live.nib = style.nib;
 		if (this.live.nib === 'fountain' && style.contrast !== undefined && style.contrast !== DEFAULT_CONTRAST) this.live.contrast = style.contrast;
 		if (style.opacity !== undefined && style.opacity < 1) this.live.opacity = style.opacity;
+		if (style.dash) this.live.dash = style.dash;
 		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
 		this.az = { c: 0, s: 0, w: 0 };
 		this.startedAt = performance.now();

@@ -701,8 +701,31 @@
 	width: 244px;
 }
 
-.pdf-ink-style-nibs {
+.pdf-ink-style-nibs,
+.pdf-ink-style-lines {
 	margin: 0 0 6px;
+}
+
+/* Solid / Dashed / Dotted: each chip shows a little sample of its line */
+.pdf-ink-root button.pdf-ink-line-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.pdf-ink-line-sample {
+	display: inline-block;
+	width: 18px;
+	border-top: 2px solid currentColor;
+}
+
+.pdf-ink-line-sample.is-dash {
+	border-top-style: dashed;
+}
+
+.pdf-ink-line-sample.is-dot {
+	border-top-style: dotted;
+	border-top-width: 3px;
 }
 
 .pdf-ink-style-preview {
