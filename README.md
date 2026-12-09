@@ -139,7 +139,8 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
 - [x] **v0.6:** ink prediction (less lag) · 0.6.1: dots and tiny dashes no longer vanish, prediction follows curves,
   ink no longer shifts when you lift the Pencil
 - [x] **v0.7:** brush pen · opacity · fountain thick–thin control · a pencil icon that looks like a pencil
-- [x] **v0.8:** pen palette at 2 o'clock that follows, waits and hides with the Pencil · one-row toolbar with a » menu
+- [x] **v0.8:** pen palette at 2 o'clock that follows, waits and hides with the Pencil · one-row toolbar with a » menu ·
+  0.8.1: fountain pen strokes land blunt and end firm (no fading tips), steady thick–thin on slow strokes
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

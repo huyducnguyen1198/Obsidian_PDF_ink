@@ -57,9 +57,12 @@ export function predictAhead(samples: readonly TimedPoint[], now: number, o: Pre
 	const b = samples[j];
 	const dt1 = b.t - a.t;
 	const dt2 = c.t - b.t;
-	if (dt1 < 2 || dt2 < 2) return [];
+	// Not enough history yet: the first samples include the skid as the Pencil lands.
+	if (dt1 < SPAN_MS * 0.75 || dt2 < SPAN_MS * 0.75) return [];
+	// Barely moving: the chords are a few pixel steps, too coarse to read a direction from
+	// (and there's no lag worth hiding).
+	if (Math.hypot(c.x - b.x, c.y - b.y) * o.pxPerUnit < 2 || Math.hypot(b.x - a.x, b.y - a.y) * o.pxPerUnit < 2) return [];
 	const speed = Math.hypot(c.x - b.x, c.y - b.y) / dt2;
-	if (speed * o.pxPerUnit < 0.03) return [];
 	const h1 = Math.atan2(b.y - a.y, b.x - a.x);
 	const h2 = Math.atan2(c.y - b.y, c.x - b.x);
 	const turn = wrapAngle(h2 - h1) / ((dt1 + dt2) / 2); // radians per ms

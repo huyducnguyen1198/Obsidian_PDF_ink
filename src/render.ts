@@ -37,24 +37,113 @@ const FOUNTAIN_OPTIONS: StrokeOptions = {
 	easing: (t) => t,
 };
 
+/** Running length along a stroke at each point. */
+function arcLengths(pts: readonly number[], n: number): Float64Array {
+	const s = new Float64Array(n);
+	for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]);
+	return s;
+}
+
+/**
+ * The fountain nib reads the stroke's direction by fitting a line through the points
+ * around each one, weighted by distance along the stroke (Gaussian, this σ in pt).
+ * The iPad reports the Pencil on a pixel grid, so slow parts of a stroke (where it
+ * starts and ends) arrive as tiny stair-steps; a fitted line averages them out, where
+ * a point-to-point direction flipped the width thick/thin on every step. Tested on a
+ * grid-snapped cursive line: 4× closer to the true width at slow speed than before.
+ */
+const NIB_SIGMA_PT = 0.9;
+
 /**
  * Turns direction + pressure into a per-point width for the fountain nib.
- * `contrast`: the thinnest line is (1 − contrast) of the thickest.
+ * `contrast`: the thinnest line is (1 − contrast) of the thickest. (Exported for tests.)
  */
-function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE, contrast = DEFAULT_CONTRAST): number[][] {
+export function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE, contrast = DEFAULT_CONTRAST): number[][] {
 	const n = Math.floor(pts.length / 3);
+	const s = arcLengths(pts, n);
+	const sigma = NIB_SIGMA_PT;
+	const reach = 2.5 * sigma;
 	const out: number[][] = [];
+	let lo = 0;
+	let hi = 0;
 	for (let i = 0; i < n; i++) {
-		// Direction over a small window, so jitter doesn't flicker the width.
-		const a = Math.max(0, i - 2);
-		const b = Math.min(n - 1, i + 2);
-		const dx = pts[b * 3] - pts[a * 3];
-		const dy = pts[b * 3 + 1] - pts[a * 3 + 1];
-		const across = dx === 0 && dy === 0 ? 0.6 : Math.abs(Math.sin(Math.atan2(dy, dx) - nibAngle));
+		while (s[i] - s[lo] > reach) lo++;
+		if (hi < i) hi = i;
+		while (hi + 1 < n && s[hi + 1] - s[i] <= reach) hi++;
+		// Sparse samples (fast strokes): always look at least one point either way.
+		const from = Math.min(lo, Math.max(0, i - 1));
+		const to = Math.max(hi, Math.min(n - 1, i + 1));
+		// Weighted centre, then the axis of the points around it (no sign needed: the nib is symmetric).
+		let sw = 0;
+		let mx = 0;
+		let my = 0;
+		for (let j = from; j <= to; j++) {
+			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
+			sw += w;
+			mx += w * pts[j * 3];
+			my += w * pts[j * 3 + 1];
+		}
+		mx /= sw;
+		my /= sw;
+		let sxx = 0;
+		let syy = 0;
+		let sxy = 0;
+		for (let j = from; j <= to; j++) {
+			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
+			const dx = pts[j * 3] - mx;
+			const dy = pts[j * 3 + 1] - my;
+			sxx += w * dx * dx;
+			syy += w * dy * dy;
+			sxy += w * dx * dy;
+		}
+		const across = sxx + syy > 1e-18 ? Math.abs(Math.sin(0.5 * Math.atan2(2 * sxy, sxx - syy) - nibAngle)) : 0.6;
 		const pressure = pts[i * 3 + 2];
 		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (1 - contrast + contrast * across) * (0.7 + 0.6 * pressure)]);
 	}
 	return out;
+}
+
+/** A flick shorter than this where the Pencil lands or lifts is a hook, not writing (pt). */
+const HOOK_PT = 0.8;
+/** …if it turns more than this sharply away from the stroke. */
+const HOOK_COS = Math.cos((70 * Math.PI) / 180);
+
+/**
+ * The part of a stroke to draw: without a tiny sharp hook at touch-down or lift (the
+ * Pencil skids a fraction of a millimetre). Only drawing skips it; the points are kept.
+ */
+function withoutHooks(stroke: DrawableStroke): DrawableStroke {
+	const pts = stroke.pts;
+	const n = Math.floor(pts.length / 3);
+	if (n < 6) return stroke;
+	const s = arcLengths(pts, n);
+	const total = s[n - 1];
+	if (total < 5 * HOOK_PT) return stroke;
+	const turnsSharply = (i: number, j: number, k: number) => {
+		const ux = pts[j * 3] - pts[i * 3];
+		const uy = pts[j * 3 + 1] - pts[i * 3 + 1];
+		const vx = pts[k * 3] - pts[j * 3];
+		const vy = pts[k * 3 + 1] - pts[j * 3 + 1];
+		const lu = Math.hypot(ux, uy);
+		const lv = Math.hypot(vx, vy);
+		return lu > 0 && lv > 0 && (ux * vx + uy * vy) / (lu * lv) < HOOK_COS;
+	};
+	let from = 0;
+	let to = n - 1;
+	let m = 0;
+	while (m < n - 1 && s[m] < HOOK_PT) m++;
+	let q = m;
+	while (q < n - 1 && s[q] - s[m] < 2.5 * HOOK_PT) q++;
+	if (m > 0 && q > m && turnsSharply(0, m, q)) from = m;
+	let e = n - 1;
+	while (e > 0 && total - s[e] < HOOK_PT) e--;
+	let r = e;
+	while (r > 0 && s[e] - s[r] < 2.5 * HOOK_PT) r--;
+	if (e < n - 1 && r < e && e > from && turnsSharply(r, e, n - 1)) to = e;
+	if (from === 0 && to === n - 1) return stroke;
+	const trimmed: DrawableStroke = { ...stroke, pts: pts.slice(from * 3, (to + 1) * 3) };
+	if (stroke.tilt?.length === n) trimmed.tilt = stroke.tilt.slice(from, to + 1);
+	return trimmed;
 }
 
 /** Brush pen: pressure sets the width, from a hairline to almost twice the nominal width. */
@@ -111,15 +200,16 @@ export function pencilAlpha(stroke: DrawableStroke): number {
 const FREEHAND_UNITS_PER_PT = 8;
 
 /**
- * A stroke spanning less than two pen widths is a blot (a dot, a full stop): there is no
+ * A stroke spanning less than a pen width is a blot (a dot, a full stop): there is no
  * room for a line to swell and taper. Kept between these bounds (pt) for very thin pens
  * and very wide pencils.
  */
-const BLOT_SPAN_MIN_PT = 1.5;
+const BLOT_SPAN_MIN_PT = 1;
 const BLOT_SPAN_MAX_PT = 4;
 const BLOT_SEGMENTS = 16;
 
-/** The end taper may use at most this share of a stroke's length, so a short stroke keeps its body. */
+/** Tapers may use at most this share of a stroke's length, so a short stroke keeps its body. */
+const TAPER_START_SHARE = 0.25;
 const TAPER_END_SHARE = 0.35;
 
 /**
@@ -215,21 +305,28 @@ export function penOutline(stroke: DrawableStroke): number[][] {
 	const size = stroke.width;
 	if (stroke.pts.length < 3 || !(size > 0)) return [];
 	// The dot on an i, a full stop: ink where it touched, not a line.
-	const blotSpan = Math.min(BLOT_SPAN_MAX_PT, Math.max(BLOT_SPAN_MIN_PT, 2 * size));
+	const blotSpan = Math.min(BLOT_SPAN_MAX_PT, Math.max(BLOT_SPAN_MIN_PT, size));
 	if (strokeSpan(stroke.pts) < blotSpan) return blotOutline(stroke);
-	// Short strokes get a shorter end taper, so the two tapers can't meet and thin the body away.
-	const length = strokeLength(stroke.pts);
+	const body = withoutHooks(stroke);
+	// Tapers are short: they sit under the Pencil's tip while you write (the stroke being
+	// drawn already has its final shape), so the ink at the tip never thins away.
+	// Short strokes get a shorter end taper still, so the two can't meet and thin the body.
+	const length = strokeLength(body.pts);
+	// Only the brush starts on a point (pens and pencils land blunt). Its start taper only
+	// changes while a stroke is shorter than 4 pen widths: under the tip.
+	const taperStart = (nominal: number) => Math.min(nominal, length * TAPER_START_SHARE);
 	const taperEnd = (nominal: number) => Math.min(nominal, length * TAPER_END_SHARE);
 	if (stroke.tool === 'pencil') {
-		return freehand(pencilPoints(stroke), PENCIL_OPTIONS, size, length, size * 1.5, taperEnd(size * 2));
+		return freehand(pencilPoints(body), PENCIL_OPTIONS, size, length, 0, taperEnd(size * 1.5));
 	}
 	if (stroke.nib === 'fountain') {
-		return freehand(fountainPoints(stroke.pts, stroke.nibAngle, stroke.contrast), FOUNTAIN_OPTIONS, size, length, size * 3, taperEnd(size * 5));
+		// A nib lands blunt: the stroke starts at the nib's width for that direction (no needle).
+		return freehand(fountainPoints(body.pts, stroke.nibAngle, stroke.contrast), FOUNTAIN_OPTIONS, size, length, 0, taperEnd(size * 1.5));
 	}
 	if (stroke.nib === 'brush') {
-		return freehand(toPointArray(stroke.pts), BRUSH_OPTIONS, size, length, size * 1.5, taperEnd(size * 3));
+		return freehand(toPointArray(body.pts), BRUSH_OPTIONS, size, length, taperStart(size * 1.5), taperEnd(size * 1.5));
 	}
-	return freehand(toPointArray(stroke.pts), PEN_OPTIONS, size, length, 0, 0);
+	return freehand(toPointArray(body.pts), PEN_OPTIONS, size, length, 0, 0);
 }
 
 /**

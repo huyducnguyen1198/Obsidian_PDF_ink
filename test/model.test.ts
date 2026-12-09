@@ -622,12 +622,13 @@ describe('dots and short strokes', () => {
 		}
 	});
 
-	it('long strokes still taper to a point', async () => {
+	it('long fountain strokes land blunt and lift to a point', async () => {
 		const { penOutline } = await import('../src/render');
 		const outline = penOutline({ tool: 'pen', color: '#000', width: 2, nib: 'fountain', pts: dash(40, 60) });
-		// the outline closes in on the first and last points
 		const nearest = (x: number, y: number) => Math.min(...outline.map(([ox, oy]) => Math.hypot(ox - x, oy - y)));
-		expect(nearest(100, 100)).toBeLessThan(0.2);
+		// the start is round, as wide as the nib there; the end closes in on the last point
+		expect(nearest(100, 100)).toBeGreaterThan(0.3);
+		expect(nearest(100, 100)).toBeLessThan(1.2);
 		expect(nearest(132, 124)).toBeLessThan(0.2);
 	});
 });
@@ -809,5 +810,59 @@ describe('brush, thick–thin and opacity (format v3)', () => {
 		expect([p.pen.nib, p.pen.opacity, p.pen.contrast]).toEqual(['brush', 0.5, 0.3]);
 		expect(p.highlighter.opacity).toBe(0.1); // never invisible
 		expect(clonePrefs({ pen: { color: '#000000', width: 1.2, nib: 'crayon' } } as never).pen.nib).toBe('ball');
+	});
+});
+
+describe('fountain pen at the start and end of a stroke (0.8.1)', () => {
+	/** Perpendicular spread of the outline at distance `at` along a straight stroke direction (ux, uy). */
+	const spreadAt = (outline: number[][], ox: number, oy: number, ux: number, uy: number, at: number) => {
+		const near = outline.filter(([x, y]) => Math.abs((x - ox) * ux + (y - oy) * uy - at) < 1.1);
+		const proj = near.map(([x, y]) => (x - ox) * -uy + (y - oy) * ux);
+		return near.length ? Math.max(...proj) - Math.min(...proj) : 0;
+	};
+
+	it('keeps the nib width steady on a slow line that arrives in pixel stair-steps', async () => {
+		const { fountainPoints } = await import('../src/render');
+		// The iPad reports positions on a ~0.23 pt grid; slow strokes come in single steps
+		// (right, down, right, right, down…). The nib must read the line's direction, not each step's.
+		const q = 0.23;
+		for (const angle of [0.3, 0.6, 1.1]) {
+			const pts: number[] = [];
+			for (let d = 0; d <= 30; d += 0.25) pts.push(Math.round((100 + d * Math.cos(angle)) / q) * q, Math.round((100 + d * Math.sin(angle)) / q) * q, 0.3);
+			const w = fountainPoints(pts).map((p) => p[2]);
+			let worst = 0;
+			for (let i = 1; i < w.length; i++) worst = Math.max(worst, Math.abs(w[i] - w[i - 1]));
+			// The old ±2-sample direction jumped by 0.018–0.066 between neighbours here; now ≤ 0.003.
+			expect(worst).toBeLessThan(0.01);
+		}
+	});
+
+	it("doesn't draw the little skid as the Pencil lands", async () => {
+		const { penOutline } = await import('../src/render');
+		// Lands, skids 0.6 pt back to the left, then writes 30 pt to the right.
+		const pts = [100, 100, 0.2, 99.7, 100, 0.2, 99.4, 100.1, 0.2];
+		for (let d = 0.5; d <= 30; d += 0.5) pts.push(99.4 + d, 100.1, 0.3);
+		const outline = penOutline({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' });
+		// Drawn, the skid would reach x ≈ 99.0 (99.4 minus the nib); skipped, the round start ends ≈ 99.5.
+		expect(Math.min(...outline.map(([x]) => x))).toBeGreaterThan(99.3);
+	});
+
+	it('ends in a short point, not a long needle', async () => {
+		const { penOutline } = await import('../src/render');
+		const pts: number[] = [];
+		for (let d = 0; d <= 30; d += 0.5) pts.push(100 + d, 100 + d, 0.3); // across the nib: thick
+		const outline = penOutline({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' });
+		const u = Math.SQRT1_2;
+		const full = spreadAt(outline, 100, 100, u, u, 20);
+		// 1.2 pt before the end (a third of a millimetre on an iPad) it is still most of its width.
+		expect(spreadAt(outline, 100, 100, u, u, 30 * Math.SQRT2 - 1.2)).toBeGreaterThan(full * 0.7);
+	});
+
+	it('does not guess ahead from the first samples (the landing skid)', async () => {
+		const { predictAhead } = await import('../src/predict');
+		const samples = Array.from({ length: 3 }, (_, i) => ({ x: 100 + i * 4, y: 50, t: 1000 + i * 8 }));
+		expect(predictAhead(samples, 1020, { pxPerUnit: 1 })).toEqual([]);
+		const later = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 4, y: 50, t: 1000 + i * 8 }));
+		expect(predictAhead(later, 1044, { pxPerUnit: 1 }).length).toBeGreaterThan(0);
 	});
 });
