@@ -1,4 +1,4 @@
-import { getStroke, StrokeOptions } from 'perfect-freehand';
+import { getStrokeOutlinePoints, getStrokePoints, StrokeOptions } from 'perfect-freehand';
 import type { InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
@@ -90,27 +90,131 @@ export function pencilAlpha(stroke: DrawableStroke): number {
 	return 0.5 + 0.38 * (n ? sum / n : 1);
 }
 
-/** Outline polygon of a pen or pencil stroke (shared with PDF export). */
-export function penOutline(stroke: DrawableStroke, complete = true): number[][] {
+/**
+ * perfect-freehand is tuned for screen pixels: it trims the last 3 units of a stroke as
+ * lift noise and pads a lone point out by 1 unit. Ink is stored in PDF points (each about
+ * 1.4 px on an iPad, more when zoomed in), so those fixed amounts swallowed the dot on an
+ * i and the bar of a small t. It runs at 8 units per point instead.
+ */
+const FREEHAND_UNITS_PER_PT = 8;
+
+/**
+ * A stroke spanning less than two pen widths is a blot (a dot, a full stop): there is no
+ * room for a line to swell and taper. Kept between these bounds (pt) for very thin pens
+ * and very wide pencils.
+ */
+const BLOT_SPAN_MIN_PT = 1.5;
+const BLOT_SPAN_MAX_PT = 4;
+const BLOT_SEGMENTS = 16;
+
+/** The end taper may use at most this share of a stroke's length, so a short stroke keeps its body. */
+const TAPER_END_SHARE = 0.35;
+
+/**
+ * perfect-freehand also ignores the first pen-width of a stroke (start noise), which left
+ * nothing of a short one: on short strokes that wait is cut down to a quarter of the length.
+ */
+function freehand(points: number[][], options: StrokeOptions, size: number, length: number, taperStart: number, taperEnd: number): number[][] {
+	const k = FREEHAND_UNITS_PER_PT;
+	const shape: StrokeOptions = { ...options, size: size * k, last: true, start: { cap: true, taper: taperStart * k }, end: { cap: true, taper: taperEnd * k } };
+	const samples = getStrokePoints(
+		points.map(([x, y, p]) => [x * k, y * k, p]),
+		{ ...shape, size: Math.min(size, length / 4) * k },
+	);
+	return getStrokeOutlinePoints(samples, shape).map(([x, y]) => [x / k, y / k]);
+}
+
+/** Diagonal of the box around a stroke's points. */
+function strokeSpan(pts: readonly number[]): number {
+	let minX = Infinity;
+	let minY = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+	for (let i = 0; i + 2 < pts.length; i += 3) {
+		minX = Math.min(minX, pts[i]);
+		maxX = Math.max(maxX, pts[i]);
+		minY = Math.min(minY, pts[i + 1]);
+		maxY = Math.max(maxY, pts[i + 1]);
+	}
+	return Math.hypot(maxX - minX, maxY - minY);
+}
+
+function strokeLength(pts: readonly number[]): number {
+	let length = 0;
+	for (let i = 3; i + 2 < pts.length; i += 3) length += Math.hypot(pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]);
+	return length;
+}
+
+const clamp01 = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0.5));
+
+/** Radius of the ink where the pen touched point i, for a stroke that is only a dot. */
+function blotRadius(stroke: DrawableStroke, i: number, n: number): number {
+	const pressure = clamp01(stroke.pts[i * 3 + 2]);
+	if (stroke.tool === 'pencil') return stroke.width * 0.5 * (0.75 + 0.5 * pressure) * (1 + 2.5 * (1 - tiltAt(stroke, i, n)));
+	// A fountain nib set straight down leaves its full width.
+	if (stroke.nib === 'fountain') return stroke.width * 0.5 * (0.7 + 0.6 * pressure);
+	const thinning = PEN_OPTIONS.thinning ?? 0.5;
+	return stroke.width * (0.5 - thinning * (0.5 - pressure));
+}
+
+/** A dot: the round ink left around every point it touched (convex hull of small discs). */
+function blotOutline(stroke: DrawableStroke): number[][] {
+	const n = Math.floor(stroke.pts.length / 3);
+	const ring: number[][] = [];
+	for (let i = 0; i < n; i++) {
+		const x = stroke.pts[i * 3];
+		const y = stroke.pts[i * 3 + 1];
+		const r = Math.max(0.05, blotRadius(stroke, i, n));
+		for (let s = 0; s < BLOT_SEGMENTS; s++) {
+			const a = (s / BLOT_SEGMENTS) * Math.PI * 2;
+			ring.push([x + r * Math.cos(a), y + r * Math.sin(a)]);
+		}
+	}
+	return convexHull(ring);
+}
+
+/** Andrew's monotone chain. */
+function convexHull(points: number[][]): number[][] {
+	const p = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+	if (p.length < 3) return p;
+	const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+	const lower: number[][] = [];
+	for (const q of p) {
+		while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+		lower.push(q);
+	}
+	const upper: number[][] = [];
+	for (let i = p.length - 1; i >= 0; i--) {
+		const q = p[i];
+		while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+		upper.push(q);
+	}
+	return lower.slice(0, -1).concat(upper.slice(0, -1));
+}
+
+/**
+ * Outline polygon of a pen or pencil stroke (shared with PDF export).
+ *
+ * A stroke still being drawn gets exactly the outline it will have once finished,
+ * so nothing reshapes when the Pencil lifts. In particular the start taper never
+ * depends on how long the stroke has grown.
+ */
+export function penOutline(stroke: DrawableStroke): number[][] {
+	const size = stroke.width;
+	if (stroke.pts.length < 3 || !(size > 0)) return [];
+	// The dot on an i, a full stop: ink where it touched, not a line.
+	const blotSpan = Math.min(BLOT_SPAN_MAX_PT, Math.max(BLOT_SPAN_MIN_PT, 2 * size));
+	if (strokeSpan(stroke.pts) < blotSpan) return blotOutline(stroke);
+	// Short strokes get a shorter end taper, so the two tapers can't meet and thin the body away.
+	const length = strokeLength(stroke.pts);
+	const taperEnd = (nominal: number) => Math.min(nominal, length * TAPER_END_SHARE);
 	if (stroke.tool === 'pencil') {
-		return getStroke(pencilPoints(stroke), {
-			...PENCIL_OPTIONS,
-			size: stroke.width,
-			last: complete,
-			start: { cap: true, taper: stroke.width * 1.5 },
-			end: { cap: true, taper: complete ? stroke.width * 2 : 0 },
-		});
+		return freehand(pencilPoints(stroke), PENCIL_OPTIONS, size, length, size * 1.5, taperEnd(size * 2));
 	}
 	if (stroke.nib === 'fountain') {
-		return getStroke(fountainPoints(stroke.pts, stroke.nibAngle), {
-			...FOUNTAIN_OPTIONS,
-			size: stroke.width,
-			last: complete,
-			start: { cap: true, taper: stroke.width * 3 },
-			end: { cap: true, taper: complete ? stroke.width * 5 : 0 },
-		});
+		return freehand(fountainPoints(stroke.pts, stroke.nibAngle), FOUNTAIN_OPTIONS, size, length, size * 3, taperEnd(size * 5));
 	}
-	return getStroke(toPointArray(stroke.pts), { ...PEN_OPTIONS, size: stroke.width, last: complete });
+	return freehand(toPointArray(stroke.pts), PEN_OPTIONS, size, length, 0, 0);
 }
 
 /**
@@ -158,13 +262,13 @@ export function traceOutline(
 	lineTo(outline[n - 1][0], outline[n - 1][1]);
 }
 
-function buildPath(stroke: DrawableStroke, complete: boolean): Path2D {
+function buildPath(stroke: DrawableStroke): Path2D {
 	const path = new Path2D();
 	const move = (x: number, y: number) => path.moveTo(x, y);
 	const line = (x: number, y: number) => path.lineTo(x, y);
 	const quad = (cx: number, cy: number, x: number, y: number) => path.quadraticCurveTo(cx, cy, x, y);
 	if (isOutlined(stroke)) {
-		const outline = penOutline(stroke, complete);
+		const outline = penOutline(stroke);
 		if (outline.length === 0) return path;
 		if (outline.length < 3) {
 			path.arc(outline[0][0], outline[0][1], stroke.width / 2, 0, Math.PI * 2);
@@ -179,11 +283,11 @@ function buildPath(stroke: DrawableStroke, complete: boolean): Path2D {
 	return path;
 }
 
-function pathFor(stroke: DrawableStroke, complete: boolean): Path2D {
-	if (!complete) return buildPath(stroke, false);
+function pathFor(stroke: DrawableStroke, cache: boolean): Path2D {
+	if (!cache) return buildPath(stroke);
 	let path = pathCache.get(stroke);
 	if (!path) {
-		path = buildPath(stroke, true);
+		path = buildPath(stroke);
 		pathCache.set(stroke, path);
 	}
 	return path;
@@ -242,10 +346,10 @@ function grainFill(ctx: CanvasRenderingContext2D, color: string): CanvasPattern 
 
 /**
  * Draws one stroke. The context's transform must map PDF points to canvas pixels.
- * `complete` = the stroke is finished (its path is cached).
+ * `finished` = the stroke won't change again, so its path is cached.
  */
-export function drawStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, complete = true): void {
-	const path = pathFor(stroke, complete);
+export function drawStroke(ctx: CanvasRenderingContext2D, stroke: DrawableStroke, finished = true): void {
+	const path = pathFor(stroke, finished);
 	if (stroke.tool === 'pencil') {
 		ctx.save();
 		ctx.globalAlpha *= pencilAlpha(stroke);

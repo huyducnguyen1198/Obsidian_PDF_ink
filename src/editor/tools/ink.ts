@@ -17,6 +17,25 @@ interface LiveStroke {
 	tilt?: number[];
 }
 
+/** The stroke as drawn, ready to save. */
+function toStroke(live: LiveStroke): InkStroke {
+	const stroke: InkStroke = {
+		id: newId(),
+		tool: live.tool,
+		color: live.color,
+		width: live.width,
+		t: Date.now(),
+		pts: live.pts,
+	};
+	if (live.shape) stroke.shape = live.shape;
+	else if (live.nib) {
+		stroke.nib = live.nib;
+		if (live.nibAngle !== undefined) stroke.nibAngle = live.nibAngle;
+	}
+	if (live.tilt && live.tilt.length === live.pts.length / 3) stroke.tilt = live.tilt;
+	return stroke;
+}
+
 /** How upright the Pencil is: 0 = lying flat, 1 = straight up. */
 function upright(p: PagePoint): number {
 	return Math.round(Math.max(0, Math.min(1, (p.altitude ?? Math.PI / 2) / (Math.PI / 2))) * 100) / 100;
@@ -109,22 +128,15 @@ export class InkHandler implements ToolHandler {
 		this.live = null;
 		if (!live) return;
 		if (live.tool === 'pen' && !live.shape && this.ctx.scribbleErase && this.scribbleErase(live)) return;
-		const stroke: InkStroke = {
-			id: newId(),
-			tool: live.tool,
-			color: live.color,
-			width: live.width,
-			t: Date.now(),
-			pts: live.pts,
-		};
-		if (live.shape) stroke.shape = live.shape;
-		else if (live.nib) {
-			stroke.nib = live.nib;
-			if (live.nibAngle !== undefined) stroke.nibAngle = live.nibAngle;
-		}
-		if (live.tilt && live.tilt.length === live.pts.length / 3) stroke.tilt = live.tilt;
-		this.ctx.commit({ addStrokes: [{ page: live.slot.key, stroke }] });
+		this.ctx.commit({ addStrokes: [{ page: live.slot.key, stroke: toStroke(live) }] });
 		this.ctx.requestLive();
+	}
+
+	detach(): InkStroke | null {
+		const live = this.live;
+		this.live = null;
+		this.ctx.requestLive();
+		return live ? toStroke(live) : null;
 	}
 
 	/**
@@ -182,27 +194,40 @@ export class InkHandler implements ToolHandler {
 
 	drawLive(L: LiveDraw): void {
 		const live = this.live;
-		if (!live || !L.page(live.slot)) return;
+		if (!live) return;
 		const predicted = this.ctx.inkPrediction && !live.shape ? predictAhead(this.samples, performance.now(), { pxPerUnit: L.scaleOf(live.slot) }) : [];
-		if (!predicted.length) {
-			drawStroke(L.ctx, live, false);
-			return;
-		}
-		// Draw the guess as a short extension of the real stroke (never saved).
-		const n = live.pts.length;
-		const pressure = live.pts[n - 1];
-		const tilt = live.tilt;
-		drawStroke(
-			L.ctx,
-			{
+		let drawn: typeof live = live;
+		if (predicted.length) {
+			// The guess is drawn as a short extension of the real stroke (never saved).
+			const pressure = live.pts[live.pts.length - 1];
+			const tilt = live.tilt;
+			drawn = {
 				...live,
 				pts: live.pts.concat(predicted.flatMap(([x, y]) => [x, y, pressure])),
 				tilt: tilt ? tilt.concat(predicted.map(() => tilt[tilt.length - 1])) : undefined,
-			},
-			false,
-		);
-		// If the Pencil stops, pull the guess back in.
-		window.clearTimeout(this.retractTimer);
-		this.retractTimer = window.setTimeout(() => this.ctx.requestLive(), 45);
+			};
+			// If the Pencil stops, pull the guess back in.
+			window.clearTimeout(this.retractTimer);
+			this.retractTimer = window.setTimeout(() => this.ctx.requestLive(), 45);
+		}
+		const ctx = L.ink(live.slot, inkBounds(drawn));
+		if (ctx) drawStroke(ctx, drawn, false);
 	}
+}
+
+/** Page-unit box around everything a stroke can paint (pencil tilt widens it most). */
+function inkBounds(stroke: { pts: number[]; width: number }): { minX: number; minY: number; maxX: number; maxY: number } {
+	let minX = Infinity;
+	let minY = Infinity;
+	let maxX = -Infinity;
+	let maxY = -Infinity;
+	const p = stroke.pts;
+	for (let i = 0; i + 2 < p.length; i += 3) {
+		minX = Math.min(minX, p[i]);
+		maxX = Math.max(maxX, p[i]);
+		minY = Math.min(minY, p[i + 1]);
+		maxY = Math.max(maxY, p[i + 1]);
+	}
+	const pad = stroke.width * 2.5 + 1;
+	return { minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad };
 }

@@ -85,7 +85,7 @@ function strokeOps(s: InkStroke): PDFOperator[] {
 	const [r, g, b] = rgb(s.color);
 	const path = new PathOps();
 	if (isOutlined(s)) {
-		const outline = penOutline(s, true);
+		const outline = penOutline(s);
 		if (outline.length === 0) return [];
 		if (outline.length < 3) path.circle(outline[0][0], outline[0][1], s.width / 2);
 		else traceOutline(outline, path.move, path.line, path.quad);

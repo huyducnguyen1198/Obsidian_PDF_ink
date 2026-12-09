@@ -151,6 +151,12 @@
 	color: var(--text-faint);
 	white-space: nowrap;
 	flex: none;
+	/* Fixed width: "Editing…" → "Saved" after every stroke must never re-wrap the toolbar (the page would jump). */
+	width: 6em;
+	box-sizing: content-box;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-align: right;
 }
 
 /* ---------- pages ---------- */
@@ -207,7 +213,8 @@
 }
 
 /* Multiply keeps PDF text visible through highlighter and dark ink stays dark. */
-.pdf-ink-ink {
+.pdf-ink-ink,
+.pdf-ink-wet {
 	z-index: 1;
 	mix-blend-mode: multiply;
 	pointer-events: none;

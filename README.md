@@ -134,7 +134,8 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
   easier scribble to erase with a practice pad · hidden title bar
 - [x] **v0.4:** triple-tap eraser · fountain pen · scribble detection tuned on real handwriting
 - [x] **v0.5:** Pencil tool (tilt to shade) · fountain nib follows the Pencil's angle
-- [x] **v0.6:** ink prediction (less lag)
+- [x] **v0.6:** ink prediction (less lag) · 0.6.1: dots and tiny dashes no longer vanish, prediction follows curves,
+  ink no longer shifts when you lift the Pencil
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing

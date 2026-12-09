@@ -577,6 +577,61 @@ describe('fountain pen', () => {
 	});
 });
 
+describe('dots and short strokes', () => {
+	const area = (outline: number[][]) => {
+		let a = 0;
+		for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) a += outline[j][0] * outline[i][1] - outline[i][0] * outline[j][1];
+		return Math.abs(a) / 2;
+	};
+	const dash = (length: number, n = 8) => {
+		const pts: number[] = [];
+		for (let i = 0; i < n; i++) pts.push(100 + (length * i) / (n - 1) * 0.8, 100 + (length * i) / (n - 1) * 0.6, 0.4);
+		return pts;
+	};
+	const pens: { tool: 'pen' | 'pencil'; width: number; nib?: 'fountain' }[] = [
+		{ tool: 'pen', width: 1.2 },
+		{ tool: 'pen', width: 1.2, nib: 'fountain' },
+		{ tool: 'pen', width: 0.3, nib: 'fountain' },
+		{ tool: 'pencil', width: 1.5 },
+	];
+	const marks: [string, number[]][] = [
+		['a tap (one point)', [100, 100, 0.3]],
+		['a pressed dot', [100, 100, 0.4, 100.2, 100.1, 0.5, 100.1, 100.3, 0.5, 100.3, 100.2, 0.4]],
+		['a 2pt dash', dash(2)],
+		['a 3pt dash', dash(3)],
+		['a 4pt dash', dash(4)],
+	];
+
+	for (const pen of pens) {
+		for (const [name, pts] of marks) {
+			it(`${name} leaves ink with the ${pen.nib ?? pen.tool} ${pen.width}`, async () => {
+				const { penOutline } = await import('../src/render');
+				const dot = Math.PI * (pen.width / 2) ** 2;
+				// was 0 for the fountain pen and pencil: the dot on an i vanished
+				expect(area(penOutline({ color: '#000', pts, ...pen }))).toBeGreaterThan(dot * 0.3);
+			});
+		}
+	}
+
+	it('a ballpoint dot is a dot, not a blob', async () => {
+		const { penOutline } = await import('../src/render');
+		for (const width of [0.6, 1.2, 2.2]) {
+			const a = area(penOutline({ tool: 'pen', color: '#000', width, pts: [100, 100, 0.5] }));
+			expect(a).toBeGreaterThan(Math.PI * (width / 2) ** 2 * 0.5);
+			expect(a).toBeLessThan(Math.PI * (width / 2) ** 2 * 1.5);
+		}
+	});
+
+	it('long strokes still taper to a point', async () => {
+		const { penOutline } = await import('../src/render');
+		const outline = penOutline({ tool: 'pen', color: '#000', width: 2, nib: 'fountain', pts: dash(40, 60) });
+		// the outline closes in on the first and last points
+		const nearest = (x: number, y: number) => Math.min(...outline.map(([ox, oy]) => Math.hypot(ox - x, oy - y)));
+		expect(nearest(100, 100)).toBeLessThan(0.2);
+		expect(nearest(132, 124)).toBeLessThan(0.2);
+	});
+});
+
 describe('settings', () => {
 	it('defaults the eraser to triple-tap and accepts double-tap', async () => {
 		const { loadSettings } = await import('../src/settings-data');
@@ -635,11 +690,11 @@ describe('ink prediction', () => {
 		// moving right at 1 unit/ms (zoom 1 → 1 px/ms), samples every 8 ms
 		const samples = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 8, y: 50, t: 1000 + i * 8 }));
 		const out = predictAhead(samples, 1040 + 4, { pxPerUnit: 1 });
-		expect(out).toHaveLength(2);
-		const [x, y] = out[1];
-		expect(y).toBeCloseTo(50);
+		expect(out.length).toBeGreaterThan(0);
+		for (const [, y] of out) expect(y).toBeCloseTo(50);
+		const [x] = out[out.length - 1];
 		expect(x).toBeGreaterThan(140);
-		expect(x - 140).toBeLessThanOrEqual(14.01); // capped at 14 px
+		expect(x - 140).toBeLessThanOrEqual(8.01); // capped at 8 px
 	});
 
 	it('does not guess when the Pencil stopped, barely moves, or reverses', async () => {
@@ -657,9 +712,24 @@ describe('ink prediction', () => {
 		expect(predictAhead(reversing, 1028, { pxPerUnit: 1 })).toEqual([]);
 	});
 
-	it('predicts less on a curve than on a straight line', async () => {
+	it('bends with a curve instead of sticking out straight', async () => {
 		const { predictAhead } = await import('../src/predict');
-		const straight = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 2, y: 50, t: 1000 + i * 8 }));
+		// round a circle of radius 20 at 0.3 units/ms, sampled every 8 ms
+		const r = 20;
+		const w = 0.3 / r; // radians per ms
+		const samples = Array.from({ length: 10 }, (_, i) => ({ x: 100 + r * Math.cos(w * i * 8), y: 100 + r * Math.sin(w * i * 8), t: 1000 + i * 8 }));
+		const out = predictAhead(samples, 1072 + 4, { pxPerUnit: 1 });
+		expect(out.length).toBeGreaterThan(0);
+		for (const [x, y] of out) expect(Math.abs(Math.hypot(x - 100, y - 100) - r)).toBeLessThan(0.05);
+		// a straight guess from the same samples would leave the circle
+		const last = samples[samples.length - 1];
+		const prev = samples[samples.length - 2];
+		const straight = [last.x + (last.x - prev.x), last.y + (last.y - prev.y)];
+		expect(Math.hypot(straight[0] - 100, straight[1] - 100) - r).toBeGreaterThan(0.05);
+	});
+
+	it('gives up on a sharp turn (the tip of a loop)', async () => {
+		const { predictAhead } = await import('../src/predict');
 		const turning = [
 			{ x: 100, y: 50, t: 1000 },
 			{ x: 102, y: 50, t: 1008 },
@@ -668,7 +738,7 @@ describe('ink prediction', () => {
 			{ x: 107.4, y: 51.4, t: 1032 },
 			{ x: 107.4, y: 53.4, t: 1040 },
 		];
-		const len = (pts: [number, number][], from: { x: number; y: number }) => (pts.length ? Math.hypot(pts[1][0] - from.x, pts[1][1] - from.y) : 0);
-		expect(len(predictAhead(turning, 1044, { pxPerUnit: 1 }), turning[5])).toBeLessThan(len(predictAhead(straight, 1044, { pxPerUnit: 1 }), straight[5]));
+		expect(predictAhead(turning, 1044, { pxPerUnit: 1 })).toEqual([]);
 	});
 });
+

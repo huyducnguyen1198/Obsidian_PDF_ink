@@ -1,4 +1,4 @@
-import type { Change, InkDocument } from '../model';
+import type { Change, InkDocument, InkStroke } from '../model';
 import type { PageEntry } from '../pages';
 import type { ToolPrefs } from '../prefs';
 import type { ScribbleSensitivity } from '../shapes';
@@ -56,6 +56,13 @@ export interface LiveDraw {
 	/** Sets the transform to CSS pixels of the drawing area. */
 	screen(): void;
 	scaleOf(slot: PageSlot): number;
+	/**
+	 * Wet ink: a context on a layer over the page, the same size and resolution as the
+	 * page's ink, set to page units. Ink drawn here lands exactly where it will dry, so
+	 * lifting the Pencil changes nothing on screen. `bounds` (page units) must cover
+	 * everything drawn this frame.
+	 */
+	ink(slot: PageSlot, bounds: { minX: number; minY: number; maxX: number; maxY: number }): CanvasRenderingContext2D | null;
 }
 
 /** What tools can do to the editor. */
@@ -93,6 +100,8 @@ export interface ToolHandler {
 	end(): void;
 	/** Abandon the current gesture, undoing anything it did. */
 	cancel(): void;
+	/** Finish the stroke being drawn but hand it back instead of saving it (a tap that may be a gesture). */
+	detach?(): InkStroke | null;
 	/** The Pencil has been held still mid-stroke. */
 	hold?(p: PagePoint): void;
 	drawLive?(live: LiveDraw): void;

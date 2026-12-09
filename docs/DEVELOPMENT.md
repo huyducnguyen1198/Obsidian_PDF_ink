@@ -44,7 +44,7 @@ src/main.ts                plugin entry: opens .pdf files, file menu, commands, 
 src/settings.ts            settings tab (incl. gesture switches)
 src/obsidian/view.ts       Obsidian FileView wrapper (load/unload, shortcuts, page state, export)
 src/obsidian/storage.ts    vault file access
-src/editor/editor.ts       the paper: pages, rendering, input routing, hold detection, gestures, autosave
+src/editor/editor.ts       the paper: pages, rendering, wet ink (dries pixel-exact), input routing, gestures, autosave
 src/editor/toolbar.ts      toolbar
 src/editor/controls.ts     tool buttons, colour/size controls, popovers (shared by toolbar + palette)
 src/editor/sidebar.ts      page thumbnails + PDF outline
@@ -56,9 +56,9 @@ src/editor/tools/          one file per tool: ink (pen/highlighter + shapes + sc
 src/model.ts               strokes, inserted pages, file format (v2), Change/undo, 3-way merge
 src/pages.ts               page order with inserted pages
 src/store.ts               load → merge → save cycle (queued; never drops strokes)
-src/render.ts              stroke drawing (perfect-freehand), shared with export
+src/render.ts              stroke drawing (perfect-freehand at 8 units/pt; dots as blots), shared with export
 src/shapes.ts              shape recognition, scribble detection (Easy/Normal/Strict)
-src/predict.ts             ink prediction (draw slightly ahead of the Pencil; never saved)
+src/predict.ts             ink prediction along the curve (draw slightly ahead of the Pencil; never saved)
 src/geometry.ts            eraser/lasso hit testing, partial-erase splitting
 src/templates.ts           blank / lined / grid / dotted page backgrounds
 src/export.ts              annotated PDF export (pdf-lib)

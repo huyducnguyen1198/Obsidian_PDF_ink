@@ -14,9 +14,9 @@ export interface TimedPoint {
 export interface PredictOptions {
 	/** Screen pixels per stroke unit (the page zoom). */
 	pxPerUnit: number;
-	/** Never predict further ahead than this (ms). */
+	/** Never predict further ahead than this (ms). Default 16 (two frames at 120 Hz). */
 	maxAheadMs?: number;
-	/** Never draw the prediction longer than this (screen px). */
+	/** Never draw the prediction longer than this (screen px). Default 8. */
 	maxDistPx?: number;
 	/** About one display frame: the line will be seen this much later (ms). */
 	frameMs?: number;
@@ -24,55 +24,72 @@ export interface PredictOptions {
 	staleMs?: number;
 }
 
-/** How far back to look when measuring the Pencil's speed and direction (ms). */
-const VELOCITY_WINDOW_MS = 24;
+/**
+ * Speed and turning are measured over chords about this long (ms): long enough that
+ * sensor jitter doesn't swing the direction, short enough to follow a letter's curve.
+ */
+const SPAN_MS = 12;
+/** Points the predicted arc is drawn with. */
+const ARC_STEPS = 4;
+
+const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
  * Points to draw after the last real sample, or [] when a guess would be wrong
- * (Pencil stopped, barely moving, or reversing direction).
+ * (Pencil stopped, barely moving, or turning sharply).
+ *
+ * The guess keeps the Pencil's current speed and turning rate, so on a curve it
+ * bends with the letter instead of sticking out as a straight line.
  */
 export function predictAhead(samples: readonly TimedPoint[], now: number, o: PredictOptions): [number, number][] {
 	const n = samples.length;
 	if (n < 3 || !(o.pxPerUnit > 0)) return [];
-	const last = samples[n - 1];
-	const age = now - last.t;
+	const c = samples[n - 1];
+	const age = now - c.t;
 	if (age < 0 || age > (o.staleMs ?? 40)) return [];
 
-	let i = n - 2;
-	while (i > 0 && last.t - samples[i].t < VELOCITY_WINDOW_MS) i--;
-	const ref = samples[i];
-	const dt = last.t - ref.t;
-	if (dt < 4) return [];
-	const vx = (last.x - ref.x) / dt;
-	const vy = (last.y - ref.y) / dt;
-	if (Math.hypot(vx, vy) * o.pxPerUnit < 0.03) return [];
+	// Three samples about SPAN_MS apart: a → b → c.
+	let j = n - 2;
+	while (j > 1 && c.t - samples[j].t < SPAN_MS) j--;
+	let i = j - 1;
+	while (i > 0 && samples[j].t - samples[i].t < SPAN_MS) i--;
+	const a = samples[i];
+	const b = samples[j];
+	const dt1 = b.t - a.t;
+	const dt2 = c.t - b.t;
+	if (dt1 < 2 || dt2 < 2) return [];
+	const speed = Math.hypot(c.x - b.x, c.y - b.y) / dt2;
+	if (speed * o.pxPerUnit < 0.03) return [];
+	const h1 = Math.atan2(b.y - a.y, b.x - a.x);
+	const h2 = Math.atan2(c.y - b.y, c.x - b.x);
+	const turn = wrapAngle(h2 - h1) / ((dt1 + dt2) / 2); // radians per ms
 
-	// Turning? Predict less (curves, letters); reversing? Don't predict at all.
-	const a = samples[n - 3];
-	const b = samples[n - 2];
-	const d1x = b.x - a.x;
-	const d1y = b.y - a.y;
-	const d2x = last.x - b.x;
-	const d2y = last.y - b.y;
-	const l1 = Math.hypot(d1x, d1y);
-	const l2 = Math.hypot(d2x, d2y);
-	let damping = 1;
-	if (l1 > 0 && l2 > 0) {
-		const cos = (d1x * d2x + d1y * d2y) / (l1 * l2);
-		damping = cos > 0.7 ? 1 : cos > 0 ? 0.5 : 0;
+	const ahead = Math.min(o.maxAheadMs ?? 16, age + (o.frameMs ?? 8));
+	// Too sharp a turn (a loop's tip, a reversal): any guess would be wrong.
+	if (Math.abs(turn) * (ahead + dt2 / 2) > 0.6) return [];
+	// The newest step heading somewhere else (a sudden stop or reversal inside the span).
+	const p = samples[n - 2];
+	if (Math.hypot(c.x - p.x, c.y - p.y) > 0 && Math.abs(wrapAngle(Math.atan2(c.y - p.y, c.x - p.x) - h2)) > 0.8) return [];
+
+	// Walk along the arc: the chord b→c points along the curve half a chord ago.
+	const maxDist = (o.maxDistPx ?? 8) / o.pxPerUnit;
+	const stepMs = ahead / ARC_STEPS;
+	const out: [number, number][] = [];
+	let heading = h2 + (turn * dt2) / 2;
+	let x = c.x;
+	let y = c.y;
+	let travelled = 0;
+	for (let k = 0; k < ARC_STEPS; k++) {
+		const step = Math.min(speed * stepMs, maxDist - travelled);
+		if (step <= 0) break;
+		// Each step is a chord of the arc: it points the way the curve faces halfway along.
+		const mid = heading + (turn * stepMs) / 2;
+		x += Math.cos(mid) * step;
+		y += Math.sin(mid) * step;
+		heading += turn * stepMs;
+		travelled += step;
+		out.push([x, y]);
 	}
-	const ahead = Math.min(o.maxAheadMs ?? 28, age + (o.frameMs ?? 12)) * damping;
-	let dx = vx * ahead;
-	let dy = vy * ahead;
-	const maxDist = (o.maxDistPx ?? 14) / o.pxPerUnit;
-	const dist = Math.hypot(dx, dy);
-	if (dist > maxDist) {
-		dx *= maxDist / dist;
-		dy *= maxDist / dist;
-	}
-	if (Math.hypot(dx, dy) * o.pxPerUnit < 0.5) return [];
-	return [
-		[last.x + dx / 2, last.y + dy / 2],
-		[last.x + dx, last.y + dy],
-	];
+	if (travelled * o.pxPerUnit < 0.5) return [];
+	return out;
 }

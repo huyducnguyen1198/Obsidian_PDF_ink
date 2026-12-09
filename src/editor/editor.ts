@@ -1,6 +1,6 @@
 import { exportAnnotatedPdf } from '../export';
 import { History } from '../history';
-import { Change, ChangeEffect, InkDocument, InkStroke, InkTool, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
+import { Change, ChangeEffect, InkDocument, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
 import { EraserMode, isInkTool, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
 import { drawStroke, drawStrokes } from '../render';
@@ -110,16 +110,11 @@ interface ActiveInput {
 /** A short Pencil tap, held back briefly in case it's part of a triple-tap. */
 interface PendingTap {
 	slot: PageSlot;
-	x: number;
-	y: number;
-	pressure: number;
+	/** The stroke exactly as drawn: saved as ink unless more taps make it a gesture. */
+	stroke: InkStroke;
 	clientX: number;
 	clientY: number;
 	at: number;
-	tool: InkTool;
-	color: string;
-	width: number;
-	nib?: 'fountain';
 }
 
 const PAGE_GAP = 16;
@@ -221,6 +216,12 @@ export class PdfInkEditor {
 	private active: ActiveInput | null = null;
 	private stylusSeen = false;
 	private liveFrame = 0;
+	/** Wet ink layer (see wetContext): moves to whichever page is being written on. */
+	private readonly wet: { canvas: HTMLCanvasElement; slot: PageSlot | null; rect: [number, number, number, number] | null } = {
+		canvas: Object.assign(document.createElement('canvas'), { className: 'pdf-ink-wet' }),
+		slot: null,
+		rect: null,
+	};
 	private liveDpr = 1;
 	private hover: { slot: PageSlot; clientX: number; clientY: number } | null = null;
 	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean; x: number; y: number } | null = null;
@@ -834,22 +835,9 @@ export class PdfInkEditor {
 
 	// --- triple-tap → one-shot eraser -----------------------------------------
 
-	/** A short Pencil tap with an ink tool: hold it back in case two more follow. */
-	private onPencilTap(a: ActiveInput, tool: InkTool): void {
-		const style = this.prefs[tool];
-		const tap: PendingTap = {
-			slot: a.slot,
-			x: a.last.x,
-			y: a.last.y,
-			pressure: a.last.pressure,
-			clientX: a.last.clientX,
-			clientY: a.last.clientY,
-			at: performance.now(),
-			tool,
-			color: style.color,
-			width: style.width,
-		};
-		if (tool === 'pen' && this.prefs.pen.nib === 'fountain') tap.nib = 'fountain';
+	/** A short Pencil tap with an ink tool: hold it back in case more taps follow. */
+	private onPencilTap(a: ActiveInput, stroke: InkStroke): void {
+		const tap: PendingTap = { slot: a.slot, stroke, clientX: a.last.clientX, clientY: a.last.clientY, at: performance.now() };
 		const first = this.pendingTaps[0];
 		const last = this.pendingTaps[this.pendingTaps.length - 1];
 		if (first && (first.slot !== tap.slot || tap.at - last.at > TRIPLE_TAP_GAP_MS || Math.hypot(tap.clientX - first.clientX, tap.clientY - first.clientY) > TRIPLE_TAP_RADIUS_PX)) {
@@ -872,13 +860,7 @@ export class PdfInkEditor {
 		if (!this.pendingTaps.length) return;
 		const taps = this.pendingTaps;
 		this.pendingTaps = [];
-		this.commit({
-			addStrokes: taps.map((t) => {
-				const stroke: InkStroke = { id: newId(), tool: t.tool, color: t.color, width: t.width, t: Date.now(), pts: [t.x, t.y, t.pressure] };
-				if (t.nib) stroke.nib = t.nib;
-				return { page: t.slot.key, stroke };
-			}),
-		});
+		this.commit({ addStrokes: taps.map((t) => ({ page: t.slot.key, stroke: t.stroke })) });
 		this.scheduleLive();
 	}
 
@@ -1172,6 +1154,50 @@ export class PdfInkEditor {
 		this.liveDpr = dpr;
 	}
 
+	// --- wet ink ------------------------------------------------------------------
+	// The stroke being written is drawn on a layer inside the page, with exactly the
+	// page ink layer's size, resolution and transform. When the Pencil lifts, the stroke
+	// moves to the ink layer pixel for pixel: nothing shifts, softens or reshapes.
+
+	/** Context for wet ink on a page; clears what the last frame drew there. */
+	private wetContext(slot: PageSlot, bounds: { minX: number; minY: number; maxX: number; maxY: number }): CanvasRenderingContext2D | null {
+		if (this.wet.slot !== slot) {
+			this.clearWet();
+			this.wet.slot = slot;
+		}
+		const c = this.wet.canvas;
+		if (c.parentElement !== slot.el) slot.el.appendChild(c);
+		const g = this.canvasGeometry(slot);
+		if (c.width !== g.w || c.height !== g.h) {
+			c.width = g.w;
+			c.height = g.h;
+			this.wet.rect = null;
+		}
+		const ctx = c.getContext('2d');
+		if (!ctx) return null;
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		if (this.wet.rect) ctx.clearRect(...this.wet.rect);
+		const k = this.scaleOf(slot);
+		const x0 = Math.max(0, Math.floor(bounds.minX * k * g.sx) - 2);
+		const y0 = Math.max(0, Math.floor(bounds.minY * k * g.sy) - 2);
+		const x1 = Math.min(c.width, Math.ceil(bounds.maxX * k * g.sx) + 2);
+		const y1 = Math.min(c.height, Math.ceil(bounds.maxY * k * g.sy) + 2);
+		this.wet.rect = x1 > x0 && y1 > y0 ? [x0, y0, x1 - x0, y1 - y0] : null;
+		this.pageTransform(ctx, slot);
+		return ctx;
+	}
+
+	/** Wipes the wet ink (in the same task that dries it, so both never show at once). */
+	private clearWet(): void {
+		const rect = this.wet.rect;
+		this.wet.rect = null;
+		if (!rect) return;
+		const ctx = this.wet.canvas.getContext('2d');
+		if (!ctx) return;
+		ctx.setTransform(1, 0, 0, 1, 0, 0);
+		ctx.clearRect(...rect);
+	}
+
 	private updateIndicator(): void {
 		if (!this.slots.length) return;
 		const mid = this.scroller.scrollTop + this.scroller.clientHeight / 2;
@@ -1216,6 +1242,27 @@ export class PdfInkEditor {
 		);
 		this.resizeObserver = new ResizeObserver(() => this.onContainerResize());
 		this.resizeObserver.observe(this.stage);
+	}
+
+	/**
+	 * Pixel size of a page's canvases, matching the page box exactly (no resampling),
+	 * and canvas pixels per CSS pixel across and down.
+	 */
+	private canvasGeometry(slot: PageSlot): { w: number; h: number; sx: number; sy: number } {
+		const k = this.scaleOf(slot);
+		const cssW = Math.max(1, Math.round(slot.w * k)); // as sizeSlotEl sizes the page
+		const cssH = Math.max(1, Math.round(slot.h * k));
+		const out = this.outputScale(cssW, cssH);
+		const w = Math.max(1, Math.round(cssW * out));
+		const h = Math.max(1, Math.round(cssH * out));
+		return { w, h, sx: w / cssW, sy: h / cssH };
+	}
+
+	/** Maps PDF points onto a page canvas exactly as the live layer does on screen. */
+	private pageTransform(ctx: CanvasRenderingContext2D, slot: PageSlot): void {
+		const g = this.canvasGeometry(slot);
+		const k = this.scaleOf(slot);
+		ctx.setTransform(k * g.sx, 0, 0, k * g.sy, 0, 0);
 	}
 
 	/** Canvas resolution for a page: device pixels, capped to keep iPad memory in check. */
@@ -1266,23 +1313,21 @@ export class PdfInkEditor {
 			}
 		}
 		const scale = this.scaleOf(slot);
-		const cssW = slot.w * scale;
-		const cssH = slot.h * scale;
-		const out = this.outputScale(cssW, cssH);
+		const g = this.canvasGeometry(slot);
 		const canvas = document.createElement('canvas');
 		canvas.className = 'pdf-ink-pdf';
-		canvas.width = Math.max(1, Math.floor(cssW * out));
-		canvas.height = Math.max(1, Math.floor(cssH * out));
+		canvas.width = g.w;
+		canvas.height = g.h;
 		const ctx = canvas.getContext('2d', { alpha: false });
 		if (!ctx) return;
 		ctx.fillStyle = '#ffffff';
 		ctx.fillRect(0, 0, canvas.width, canvas.height);
 		if (entry.kind === 'inserted') {
-			ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
+			this.pageTransform(ctx, slot);
 			drawTemplate(ctx, entry.page.template, slot.w, slot.h);
 		} else {
 			const viewport = page.getViewport({ scale });
-			const task = page.render({ canvasContext: ctx, viewport, transform: out !== 1 ? [out, 0, 0, out, 0, 0] : undefined });
+			const task = page.render({ canvasContext: ctx, viewport, transform: g.sx !== 1 || g.sy !== 1 ? [g.sx, 0, 0, g.sy, 0, 0] : undefined });
 			slot.task = task;
 			try {
 				await task.promise;
@@ -1344,6 +1389,11 @@ export class PdfInkEditor {
 	}
 
 	private releaseSlot(slot: PageSlot): void {
+		if (this.wet.slot === slot) {
+			this.clearWet();
+			this.wet.canvas.remove();
+			this.wet.slot = null;
+		}
 		slot.task?.cancel();
 		slot.task = null;
 		for (const key of ['pdfCanvas', 'inkCanvas'] as const) {
@@ -1359,11 +1409,7 @@ export class PdfInkEditor {
 	}
 
 	private ensureInkCanvas(slot: PageSlot): HTMLCanvasElement {
-		const cssW = slot.w * this.scaleOf(slot);
-		const cssH = slot.h * this.scaleOf(slot);
-		const scale = this.outputScale(cssW, cssH);
-		const pw = Math.max(1, Math.floor(cssW * scale));
-		const ph = Math.max(1, Math.floor(cssH * scale));
+		const { w: pw, h: ph } = this.canvasGeometry(slot);
 		let c = slot.inkCanvas;
 		if (!c) {
 			c = slot.el.createEl('canvas', { cls: 'pdf-ink-ink' });
@@ -1392,7 +1438,7 @@ export class PdfInkEditor {
 		if (!ctx) return;
 		ctx.setTransform(1, 0, 0, 1, 0, 0);
 		ctx.clearRect(0, 0, canvas.width, canvas.height);
-		ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
+		this.pageTransform(ctx, slot);
 		drawStrokes(ctx, strokes, exclude);
 	}
 
@@ -1405,7 +1451,7 @@ export class PdfInkEditor {
 		const canvas = this.ensureInkCanvas(slot);
 		const ctx = canvas.getContext('2d');
 		if (!ctx) return;
-		ctx.setTransform(canvas.width / slot.w, 0, 0, canvas.height / slot.h, 0, 0);
+		this.pageTransform(ctx, slot);
 		// Highlighter goes underneath existing handwriting.
 		ctx.globalCompositeOperation = stroke.tool === 'highlighter' ? 'destination-over' : 'source-over';
 		drawStroke(ctx, stroke);
@@ -1943,12 +1989,16 @@ export class PdfInkEditor {
 		window.clearTimeout(a.holdTimer);
 		const tap = performance.now() - a.startedAt < PENCIL_TAP_MS && a.travel < PENCIL_TAP_TRAVEL_PX;
 		if (tap && isInkTool(a.tool) && !a.temporary && this.host.settings.tripleTapEraser) {
-			a.handler.cancel();
-			this.onPencilTap(a, a.tool);
-			return;
+			const stroke = a.handler.detach?.();
+			if (stroke) {
+				this.clearWet();
+				this.onPencilTap(a, stroke);
+				return;
+			}
 		}
 		this.flushTaps(); // dots first, so they stay under this stroke
 		a.handler.end();
+		this.clearWet();
 		// One-shot eraser: lifting the Pencil goes back to the pen.
 		if (a.temporary) this.endTemporaryTool();
 	}
@@ -1959,6 +2009,7 @@ export class PdfInkEditor {
 		this.active = null;
 		window.clearTimeout(a.holdTimer);
 		a.handler.cancel();
+		this.clearWet();
 	}
 
 	// -----------------------------------------------------------------------
@@ -1985,19 +2036,26 @@ export class PdfInkEditor {
 			page: (slot) => {
 				const r = slot.el.getBoundingClientRect();
 				const k = this.scaleOf(slot);
-				ctx.setTransform(d * k, 0, 0, d * k, d * (r.left - stage.left), d * (r.top - stage.top));
+				// Page layers sit on whole device pixels; so does the wet ink, to land exactly where it will dry.
+				ctx.setTransform(d * k, 0, 0, d * k, Math.round(d * (r.left - stage.left)), Math.round(d * (r.top - stage.top)));
 				return true;
 			},
 			screen: () => ctx.setTransform(d, 0, 0, d, 0, 0),
 			scaleOf: (slot) => this.scaleOf(slot),
+			ink: (slot, bounds) => {
+				wetUsed = true;
+				return this.wetContext(slot, bounds);
+			},
 		};
+		let wetUsed = false;
 		const handler = this.handler;
 		handler?.drawLive?.(L);
 		// The eraser button on desktop pens draws through the eraser handler.
 		if (this.active && this.active.handler !== handler) this.active.handler.drawLive?.(L);
+		if (!wetUsed) this.clearWet();
 
 		for (const t of this.pendingTaps) {
-			if (L.page(t.slot)) drawStroke(ctx, { tool: t.tool, color: t.color, width: t.width, pts: [t.x, t.y, t.pressure], nib: t.nib }, false);
+			if (L.page(t.slot)) drawStroke(ctx, t.stroke);
 		}
 
 		const hover = this.hover;

@@ -4,11 +4,18 @@
 // switches, hold palette, shapes, scribble-erase, partial eraser, lasso, laser,
 // added pages, sidebar/outline, links, text highlight, export, reopen).
 import esbuild from 'esbuild';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { chromium } from 'playwright-core';
 
 const shots = process.argv[2] ?? 'test-results';
 mkdirSync(shots, { recursive: true });
+
+// Fresh page, sample and styles every run (a stale styles.css would test old CSS).
+mkdirSync('dev/harness/out', { recursive: true });
+copyFileSync('dev/harness/index.html', 'dev/harness/out/index.html');
+copyFileSync('dev/harness/sample.pdf', 'dev/harness/out/sample.pdf');
+copyFileSync('styles.css', 'dev/harness/out/styles.css');
+copyFileSync('node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'dev/harness/out/pdf.worker.min.mjs');
 
 const ctx = await esbuild.context({
 	entryPoints: { harness: 'dev/harness/harness.ts' },
@@ -481,13 +488,12 @@ try {
 			fire('touchmove', x);
 		}
 		await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
-		// Is there ink on the live layer ~7 px past the last real point?
-		const live = document.querySelector('.pdf-ink-live');
-		const stage = live.getBoundingClientRect();
-		const d = live.width / stage.width;
-		const px = Math.round((r.left + x * k + 7 - stage.left) * d);
-		const py = Math.round((r.top + y * k - stage.top) * d);
-		const alpha = live.getContext('2d').getImageData(px, py, 1, 1).data[3];
+		// Is there wet ink ~4 px past the last real point?
+		const wet = pageEl.querySelector('canvas.pdf-ink-wet');
+		const d = wet.width / r.width;
+		const px = Math.round((x * k + 4) * d);
+		const py = Math.round(y * k * d);
+		const alpha = wet.getContext('2d').getImageData(px, py, 1, 1).data[3];
 		fire('touchend', x);
 		return { alpha, lastX: x };
 	}, predict);
@@ -500,6 +506,93 @@ try {
 	await settle();
 	check(noPredict.alpha === 0, 'with prediction off, nothing is drawn ahead');
 	await page.evaluate(() => (window.__ink.settings.inkPrediction = true));
+
+	// --- v0.6.1: dots and tiny dashes stay (they vanished with the fountain pen and pencil)
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	/** Inked pixels on page i's ink layer within r pt of (x, y). */
+	const inkNear = (i, x, y, r = 3) =>
+		page.evaluate(({ i, x, y, r }) => {
+			const c = document.querySelectorAll('.pdf-ink-page')[i].querySelector('canvas.pdf-ink-ink');
+			if (!c) return 0;
+			const k = c.width / 595;
+			const data = c.getContext('2d').getImageData(Math.round((x - r) * k), Math.round((y - r) * k), Math.round(2 * r * k), Math.round(2 * r * k)).data;
+			let n = 0;
+			for (let j = 3; j < data.length; j += 4) if (data[j] > 40) n++;
+			return n;
+		}, { i, x, y, r });
+	await tool('Pen');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	const marks = [
+		['tap', [[540, 740, 0.3]]],
+		['tiny dash', [[540, 770, 0.4], [541, 770.4, 0.45], [542, 770.8, 0.45], [543, 771, 0.4]]],
+	];
+	for (const [what, pts] of marks) {
+		const [x, y] = pts[0];
+		check((await inkNear(0, x, y)) === 0, `the spot for the ${what} starts empty`);
+		const before = await count();
+		await pencil(0, pts);
+		await page.waitForTimeout(600); // a tap waits briefly in case more follow
+		await settle();
+		await page.waitForTimeout(100);
+		const st = (await allStrokes()).find((s) => Math.abs(s.pts[0] - x) < 0.01 && Math.abs(s.pts[1] - y) < 0.01);
+		check((await count()) === before + 1 && !!st && st.pts.length === pts.length * 3, `a fountain-pen ${what} is saved as drawn (${st?.pts.length / 3} of ${pts.length} points)`);
+		const inked = await inkNear(0, x, y);
+		check(inked > 4, `a fountain-pen ${what} shows on the page (${inked} px)`);
+	}
+	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v6-1-dots.png` });
+
+	// Wet ink dries in place: the stroke just before lifting is, pixel for pixel, the saved one.
+	const wetVsDry = await page.evaluate(async () => {
+		window.__ink.settings.inkPrediction = false;
+		const pageEl = document.querySelector('.pdf-ink-page');
+		const r = pageEl.getBoundingClientRect();
+		const k = r.width / 595;
+		const target = pageEl.querySelector('canvas');
+		const t = ([x, y, f]) => ({ identifier: 5, clientX: r.left + x * k, clientY: r.top + y * k, force: f, touchType: 'stylus', target });
+		const fire = (type, p) => {
+			const ev = new Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, 'changedTouches', { value: [t(p)] });
+			Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t(p)] });
+			target.dispatchEvent(ev);
+		};
+		const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+		const ink = () => pageEl.querySelector('canvas.pdf-ink-ink');
+		let top = 0;
+		const box = (c) => {
+			const s = c.width / 595;
+			return [Math.floor(100 * s), Math.floor(top * s), Math.ceil(170 * s), Math.ceil(30 * s)];
+		};
+		const empty = () => !ink() || ink().getContext('2d').getImageData(...box(ink())).data.every((v, i) => i % 4 !== 3 || v === 0);
+		// an empty strip of paper to write on
+		for (top = 120; top < 800 && !empty(); top += 10);
+		const emptyBefore = empty();
+		const pts = Array.from({ length: 50 }, (_, j) => [110 + j * 3, top + 15 + 7 * Math.sin(j / 3), 0.35 + 0.3 * Math.sin(j / 8) ** 2]);
+		fire('touchstart', pts[0]);
+		for (const p of pts.slice(1)) {
+			await new Promise((res) => setTimeout(res, 6));
+			fire('touchmove', p);
+		}
+		await frame();
+		const w = pageEl.querySelector('canvas.pdf-ink-wet');
+		const wetPx = w.getContext('2d').getImageData(...box(w)).data;
+		fire('touchend', pts[pts.length - 1]);
+		const dryPx = ink().getContext('2d').getImageData(...box(ink())).data;
+		const wetAfter = w.getContext('2d').getImageData(...box(w)).data;
+		let differ = 0;
+		let inked = 0;
+		for (let i = 3; i < wetPx.length; i += 4) {
+			if (wetPx[i]) inked++;
+			if (wetPx[i] !== dryPx[i] || wetPx[i - 1] !== dryPx[i - 1]) differ++;
+		}
+		window.__ink.settings.inkPrediction = true;
+		return { emptyBefore, sameSize: w.width === ink().width && w.height === ink().height, inked, differ, wetLeft: wetAfter.some((v, i) => i % 4 === 3 && v > 0) };
+	});
+	await settle();
+	check(wetVsDry.emptyBefore && wetVsDry.sameSize && wetVsDry.inked > 100, `wet ink is drawn on a layer matching the page's ink (${wetVsDry.inked} px, area empty: ${wetVsDry.emptyBefore}, same size: ${wetVsDry.sameSize})`);
+	check(wetVsDry.differ === 0, `lifting the Pencil changes no pixels (${wetVsDry.differ} differ)`);
+	check(!wetVsDry.wetLeft, 'nothing is left on the wet layer after lifting');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {
