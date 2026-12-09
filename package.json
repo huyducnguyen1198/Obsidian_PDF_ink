@@ -1,6 +1,6 @@
 {
   "name": "pdf-ink",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "description": "Handwrite on PDFs in Obsidian (built for iPad + Apple Pencil). Ink is auto-saved as editable strokes in a sidecar JSON file.",
   "main": "main.js",

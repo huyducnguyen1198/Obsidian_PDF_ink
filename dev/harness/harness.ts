@@ -61,7 +61,7 @@ class LocalStorageText implements TextStorage {
 }
 
 const ICONS: Record<string, string> = {
-	'pen-line': '✎', pencil: '✏', 'pdf-ink-pencil': '✏', 'sliders-horizontal': '☰', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
+	'pen-line': '✎', pencil: '✏', 'pdf-ink-pencil': '✏', 'sliders-horizontal': '☰', palette: '🎨', 'chevrons-right': '»', 'chevron-down': '▾', highlighter: '▮', eraser: '⌫', 'undo-2': '↶', 'redo-2': '↷',
 	'zoom-out': '−', 'zoom-in': '+', 'move-horizontal': '↔', lasso: '◌', zap: 'ϟ', 'text-cursor': 'I',
 	'panel-left': '▤', 'file-plus-2': '⊕', hand: '✋', copy: '⧉', 'trash-2': '🗑', check: '✓',
 	'move-vertical': '↕', 'more-horizontal': '⋯', 'settings-2': '⚙', 'pencil-line': '✎', 'panel-top-open': '▔', 'panel-top-close': '▔',
@@ -75,7 +75,7 @@ async function main() {
 	const data = await (await fetch(pdfName)).arrayBuffer();
 	const settings: EditorSettings = {
 		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, tripleTapEraser: true, eraserTapCount: 3, holdShapes: true, scribbleErase: true,
-		scribbleSensitivity: 'normal', followPalette: false, followSide: 'left', followDistance: 120, followTop: 4, followBottom: 96,
+		scribbleSensitivity: 'normal', followPalette: false, paletteSide: 'right', paletteGap: 56,
 		hideTitleBar: true, followPencilAngle: true, inkPrediction: true,
 	};
 	const samples: unknown[] = [];

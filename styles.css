@@ -24,8 +24,9 @@
 .pdf-ink-toolbar {
 	display: flex;
 	align-items: center;
-	flex-wrap: wrap; /* narrow screens (iPad portrait): wrap to a second row instead of hiding buttons */
-	gap: 4px 6px;
+	/* Always one row: what doesn't fit goes behind » (Toolbar.layout), so the pages never jump. */
+	flex-wrap: nowrap;
+	gap: 6px;
 	flex: none;
 	padding: 4px 8px;
 	border-bottom: 1px solid var(--background-modifier-border);
@@ -36,6 +37,64 @@
 
 .pdf-ink-toolbar::-webkit-scrollbar {
 	display: none;
+}
+
+.pdf-ink-toolbar-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 1 1 auto;
+	min-width: 0;
+	/* Last resort on very narrow windows: the row scrolls sideways. */
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+}
+
+.pdf-ink-toolbar-row::-webkit-scrollbar {
+	display: none;
+}
+
+.pdf-ink-toolbar-row > .pdf-ink-group.is-overflowed {
+	display: none;
+}
+
+/* » menu: the groups that didn't fit, one row each */
+.pdf-ink-overflow-menu {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.pdf-ink-overflow-menu .pdf-ink-group {
+	border-right: none;
+	padding-right: 0;
+}
+
+.pdf-ink-overflow-menu .pdf-ink-group + .pdf-ink-group {
+	padding-top: 4px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.pdf-ink-root button.pdf-ink-style-chip {
+	margin-left: 4px;
+	white-space: nowrap;
+	font-variant-numeric: tabular-nums;
+}
+
+/* The chip lays out its parts separately, so the space after "Ball ·" comes from here. */
+.pdf-ink-chip-nib {
+	margin-right: 0.3em;
+}
+
+.pdf-ink-toolbar.is-tight .pdf-ink-chip-nib {
+	display: none;
+}
+
+.pdf-ink-style-chip::after {
+	content: '▾';
+	margin-left: 5px;
+	opacity: 0.55;
 }
 
 .pdf-ink-group {
@@ -151,8 +210,8 @@
 	color: var(--text-faint);
 	white-space: nowrap;
 	flex: none;
-	/* Fixed width: "Editing…" → "Saved" after every stroke must never re-wrap the toolbar (the page would jump). */
-	width: 6em;
+	/* Fixed width: "Editing…" → "Saved" after every stroke must never change the toolbar's layout. */
+	width: 4.6em;
 	box-sizing: content-box;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -638,12 +697,12 @@
 }
 
 /* Opacity / thick–thin panel */
-.pdf-ink-root button.pdf-ink-style-more {
-	margin-left: 2px;
-}
-
 .pdf-ink-style-menu {
 	width: 244px;
+}
+
+.pdf-ink-style-nibs {
+	margin: 0 0 6px;
 }
 
 .pdf-ink-style-preview {
@@ -727,57 +786,78 @@
 	accent-color: var(--interactive-accent);
 }
 
-/* follow palette */
-.pdf-ink-follow {
+/* pen palette: floats at 2 o'clock from the pen tip (PenPalette) */
+.pdf-ink-pen-palette {
 	position: absolute;
+	left: 0;
+	top: 0;
 	z-index: 12;
-	top: 8px;
-	display: none;
-	flex-direction: column;
-	align-items: center;
-	gap: 2px;
-	padding: 6px 4px;
-	border-radius: 22px;
-	background: var(--background-primary);
-	border: 1px solid var(--background-modifier-border);
-	box-shadow: 0 6px 22px rgba(0, 0, 0, 0.2);
-	transition: top 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+	pointer-events: none;
+	will-change: transform;
 	-webkit-user-select: none;
 	user-select: none;
 }
 
-.pdf-ink-follow.no-transition {
-	transition: none;
+.pdf-ink-pen-palette.is-shown {
+	pointer-events: auto;
 }
 
-.pdf-ink-follow.is-visible {
-	display: flex;
-}
-
-.pdf-ink-follow.is-left {
-	left: 6px;
-}
-
-.pdf-ink-follow.is-right {
-	right: 14px;
-}
-
-.pdf-ink-follow-group {
+.pdf-ink-pen-palette-body {
+	position: relative;
 	display: flex;
 	flex-direction: column;
+	gap: 4px;
+	padding: 6px;
+	border-radius: 24px;
+	background: color-mix(in srgb, var(--background-primary) 78%, transparent);
+	-webkit-backdrop-filter: blur(18px) saturate(1.6);
+	backdrop-filter: blur(18px) saturate(1.6);
+	border: 1px solid color-mix(in srgb, var(--background-modifier-border) 80%, transparent);
+	box-shadow:
+		0 14px 34px rgba(0, 0, 0, 0.18),
+		0 2px 6px rgba(0, 0, 0, 0.1),
+		inset 0 1px 0 rgba(255, 255, 255, 0.45);
+	opacity: 0;
+	transform: scale(0.8);
+	transition:
+		opacity 0.18s ease,
+		transform 0.24s cubic-bezier(0.2, 0.9, 0.3, 1.25);
+}
+
+/* It grows out of (and shrinks back into) the corner nearest the pen. */
+.pdf-ink-pen-palette.is-east.is-north .pdf-ink-pen-palette-body {
+	transform-origin: bottom left;
+}
+
+.pdf-ink-pen-palette:not(.is-east).is-north .pdf-ink-pen-palette-body {
+	transform-origin: bottom right;
+}
+
+.pdf-ink-pen-palette.is-east:not(.is-north) .pdf-ink-pen-palette-body {
+	transform-origin: top left;
+}
+
+.pdf-ink-pen-palette:not(.is-east):not(.is-north) .pdf-ink-pen-palette-body {
+	transform-origin: top right;
+}
+
+.pdf-ink-pen-palette.is-shown .pdf-ink-pen-palette-body {
+	opacity: 1;
+	transform: none;
+}
+
+.pdf-ink-pen-palette-row {
+	display: flex;
 	align-items: center;
+	justify-content: space-between;
 	gap: 2px;
+	min-height: 36px;
 }
 
-.pdf-ink-follow-group + .pdf-ink-follow-group:not(.is-hidden) {
-	margin-top: 4px;
-	padding-top: 6px;
-	border-top: 1px solid var(--background-modifier-border);
-}
-
-.pdf-ink-follow .pdf-ink-btn {
-	width: 36px;
-	height: 36px;
+.pdf-ink-root .pdf-ink-pen-palette .pdf-ink-btn {
+	width: 36px !important;
+	height: 36px !important;
+	padding: 0;
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
@@ -786,19 +866,70 @@
 	border-radius: 18px;
 }
 
-.pdf-ink-follow .pdf-ink-btn.is-active {
+.pdf-ink-root .pdf-ink-pen-palette .pdf-ink-btn.is-active {
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
 }
 
-.pdf-ink-follow .pdf-ink-btn:disabled {
+.pdf-ink-pen-palette .pdf-ink-btn:disabled {
 	opacity: 0.35;
 }
 
-.pdf-ink-follow .pdf-ink-swatch {
-	width: 22px;
-	height: 22px;
-	margin: 3px 0;
+.pdf-ink-pen-palette-colors {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	padding: 0 7px;
+}
+
+/* colours as glossy drops of paint */
+.pdf-ink-root button.pdf-ink-paint {
+	width: 24px !important;
+	height: 24px !important;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background:
+		radial-gradient(circle at 34% 30%, rgba(255, 255, 255, 0.7) 0 12%, rgba(255, 255, 255, 0) 45%),
+		var(--swatch) !important;
+	box-shadow:
+		inset 0 -2px 3px rgba(0, 0, 0, 0.22),
+		0 1px 2px rgba(0, 0, 0, 0.25) !important;
+	transition: transform 0.12s ease;
+	flex: none;
+	cursor: pointer;
+}
+
+.pdf-ink-root button.pdf-ink-paint.is-active {
+	transform: scale(1.18);
+	box-shadow:
+		inset 0 -2px 3px rgba(0, 0, 0, 0.22),
+		0 0 0 2px var(--background-primary),
+		0 0 0 4px var(--interactive-accent) !important;
+}
+
+/* settings: a small badge on the corner away from the pen */
+.pdf-ink-root .pdf-ink-pen-palette .pdf-ink-btn.pdf-ink-pen-palette-gear {
+	position: absolute;
+	top: -9px;
+	right: -9px;
+	width: 24px !important;
+	height: 24px !important;
+	border-radius: 12px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+	color: var(--text-muted);
+}
+
+.pdf-ink-pen-palette:not(.is-east) .pdf-ink-btn.pdf-ink-pen-palette-gear {
+	right: auto;
+	left: -9px;
+}
+
+.pdf-ink-pen-palette-gear svg {
+	width: 14px;
+	height: 14px;
 }
 
 /* "+ Add page" tile after the last page */
@@ -907,8 +1038,7 @@
 
 /* Obsidian's mobile theme pads every <button>; keep PDF Ink's round controls round. */
 .pdf-ink-root button.pdf-ink-swatch,
-.pdf-ink-root div.pdf-ink-swatch,
-.pdf-ink-follow button.pdf-ink-swatch {
+.pdf-ink-root div.pdf-ink-swatch {
 	width: 26px !important;
 	height: 26px !important;
 	min-width: 0 !important;
@@ -919,9 +1049,10 @@
 	flex: none !important;
 }
 
-.pdf-ink-follow button.pdf-ink-swatch {
-	width: 22px !important;
-	height: 22px !important;
+.pdf-ink-root button.pdf-ink-paint {
+	min-width: 0 !important;
+	min-height: 0 !important;
+	box-sizing: border-box !important;
 }
 
 .pdf-ink-root button.pdf-ink-size {

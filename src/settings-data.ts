@@ -11,7 +11,7 @@ export interface PdfInkSettings {
 	/** When Obsidian's "New note" makes a PDF notebook instead of a Markdown note. */
 	newNoteCreatesNotebook: NewNoteMode;
 	notebookSize: PaperSize;
-	/** Gestures, follow palette and title bar (also switchable from the toolbar). */
+	/** Gestures, pen palette and title bar (also switchable from the toolbar). */
 	gestures: EditorSettings;
 	prefs: ToolPrefs;
 }
@@ -26,10 +26,8 @@ export const DEFAULT_GESTURES: EditorSettings = {
 	scribbleErase: true,
 	scribbleSensitivity: 'normal',
 	followPalette: false,
-	followSide: 'left',
-	followDistance: 120,
-	followTop: 4,
-	followBottom: 96,
+	paletteSide: 'right',
+	paletteGap: 56,
 	hideTitleBar: true,
 	followPencilAngle: true,
 	inkPrediction: true,
@@ -41,6 +39,10 @@ export function loadSettings(raw: (Partial<PdfInkSettings> & { twoFingerUndo?: b
 	if (typeof raw?.twoFingerUndo === 'boolean' && raw.gestures?.twoFingerUndo === undefined) gestures.twoFingerUndo = raw.twoFingerUndo;
 	if (!['easy', 'normal', 'strict'].includes(gestures.scribbleSensitivity)) gestures.scribbleSensitivity = 'normal';
 	if (gestures.eraserTapCount !== 2) gestures.eraserTapCount = 3;
+	if (gestures.paletteSide !== 'left') gestures.paletteSide = 'right';
+	if (typeof gestures.paletteGap !== 'number' || !(gestures.paletteGap >= 16 && gestures.paletteGap <= 200)) gestures.paletteGap = DEFAULT_GESTURES.paletteGap;
+	// The v0.3–0.7 edge strip's settings (it became the pen palette in v0.8).
+	for (const old of ['followSide', 'followDistance', 'followTop', 'followBottom']) delete (gestures as unknown as Record<string, unknown>)[old];
 	return {
 		openPdfsByDefault: raw?.openPdfsByDefault ?? true,
 		newNoteCreatesNotebook: raw?.newNoteCreatesNotebook === 'always' || raw?.newNoteCreatesNotebook === 'never' ? raw.newNoteCreatesNotebook : 'tablet',

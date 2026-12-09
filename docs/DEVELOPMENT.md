@@ -45,10 +45,10 @@ src/settings.ts            settings tab (incl. gesture switches)
 src/obsidian/view.ts       Obsidian FileView wrapper (load/unload, shortcuts, page state, export)
 src/obsidian/storage.ts    vault file access
 src/editor/editor.ts       the paper: pages, rendering, wet ink (dries pixel-exact), input routing, gestures, autosave
-src/editor/toolbar.ts      toolbar
+src/editor/toolbar.ts      toolbar: always one row; groups that don't fit go behind »
 src/editor/controls.ts     tool buttons, colour/size controls, popovers (shared by toolbar + palette)
 src/editor/sidebar.ts      page thumbnails + PDF outline
-src/editor/follow-palette.ts  tool strip that follows the pen up and down
+src/editor/pen-palette.ts  palette at 2 o'clock from the pen: follows while writing, waits on hover, hides out of range
 src/editor/scribble-pad.ts    "Practise scribble to erase" pad (also logs samples for tuning)
 src/editor/text.ts         PDF text layer (select/highlight) and links
 src/editor/tools/          one file per tool: ink (pen/highlighter + shapes + scribble-erase),

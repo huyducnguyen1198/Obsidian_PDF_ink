@@ -108,59 +108,38 @@ export class PdfInkSettingTab extends PluginSettingTab {
 			)
 			.addButton((b) => b.setButtonText('Practise…').onClick(() => this.plugin.openScribblePad()));
 
-		new Setting(containerEl).setName('Follow palette').setHeading();
+		new Setting(containerEl).setName('Pen palette').setHeading();
 		new Setting(containerEl)
-			.setName('Show the follow palette')
-			.setDesc('A tool strip on the edge of the page that moves up and down with your pen. Also on the toolbar (↕).')
+			.setName('Show the pen palette')
+			.setDesc(
+				'Tools and colours floating next to your pen tip. It follows the pen while you write, stands still when you lift the Pencil a little (hover), and fades away when you lift it out of range. Also on the toolbar (🎨).',
+			)
 			.addToggle((t) =>
 				t.setValue(settings.gestures.followPalette).onChange(async (value) => {
 					settings.gestures.followPalette = value;
 					await save();
 				}),
 			);
-		new Setting(containerEl).setName('Side').addDropdown((d) =>
+		new Setting(containerEl).setName('Position').addDropdown((d) =>
 			d
-				.addOption('left', 'Left edge')
-				.addOption('right', 'Right edge')
-				.setValue(settings.gestures.followSide)
+				.addOption('right', '2 o’clock (right hand)')
+				.addOption('left', '10 o’clock (left hand)')
+				.setValue(settings.gestures.paletteSide)
 				.onChange(async (value) => {
-					settings.gestures.followSide = value as 'left' | 'right';
+					settings.gestures.paletteSide = value === 'left' ? 'left' : 'right';
 					await save();
 				}),
 		);
 		new Setting(containerEl)
-			.setName('Starts moving when the pen is this far away')
-			.setDesc('In pixels. Smaller = follows more closely; larger = moves less often.')
+			.setName('Distance from the pen tip')
+			.setDesc('In pixels.')
 			.addSlider((s) =>
 				s
-					.setLimits(20, 400, 10)
-					.setValue(settings.gestures.followDistance)
+					.setLimits(16, 160, 2)
+					.setValue(settings.gestures.paletteGap)
 					.setDynamicTooltip()
 					.onChange(async (v) => {
-						settings.gestures.followDistance = v;
-						await save();
-					}),
-			);
-		new Setting(containerEl)
-			.setName('Stops at (top / bottom)')
-			.setDesc('How high and how low it may go, in % of the page area.')
-			.addSlider((s) =>
-				s
-					.setLimits(0, 60, 1)
-					.setValue(settings.gestures.followTop)
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						settings.gestures.followTop = v;
-						await save();
-					}),
-			)
-			.addSlider((s) =>
-				s
-					.setLimits(40, 100, 1)
-					.setValue(settings.gestures.followBottom)
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						settings.gestures.followBottom = v;
+						settings.gestures.paletteGap = v;
 						await save();
 					}),
 			);

@@ -48,7 +48,41 @@ const settle = async () => {
 	await saved();
 };
 const currentTool = () => page.evaluate(() => document.querySelector('.pdf-ink-root').dataset.tool);
-const tool = (label) => page.locator(`.pdf-ink-toolbar button[aria-label^="${label}"]`).first().click();
+/** Clicks a toolbar button, going through » when it's tucked away there (narrow bar). */
+const tb = async (selector) => {
+	const onBar = page.locator(`.pdf-ink-toolbar ${selector}`).first();
+	if ((await onBar.count()) && (await onBar.isVisible())) return onBar.click();
+	await page.locator('.pdf-ink-toolbar button[aria-label="More tools"]').click();
+	await page.locator(`.pdf-ink-overflow-menu ${selector}`).first().click();
+	if (await page.locator('.pdf-ink-overflow-menu').count()) await page.keyboard.press('Escape');
+};
+/** Picks a tool (tapping the pen you already hold would open its settings, so that's skipped). */
+const tool = async (label) => {
+	const sel = `button[aria-label^="${label}"]`;
+	const b = page.locator(`.pdf-ink-toolbar ${sel}`).first();
+	const pen = ['Pen', 'Pencil', 'Highlighter'].includes(label);
+	if (pen && (await b.isVisible()) && (await b.evaluate((e) => e.classList.contains('is-active')))) return;
+	await tb(sel);
+};
+const openStyleMenu = async () => {
+	await page.locator('.pdf-ink-toolbar .pdf-ink-style-chip').click();
+	await page.waitForSelector('.pdf-ink-style-menu');
+};
+const closeMenu = () => page.keyboard.press('Escape');
+/** Pen type (Ball / Fountain / Brush), in the pen's settings panel. */
+const nib = async (label) => {
+	await openStyleMenu();
+	await page.locator(`.pdf-ink-style-menu button[aria-label^="${label}"]`).click();
+	await closeMenu();
+};
+const setSlider = (label, value) =>
+	page.evaluate(({ label, value }) => {
+		const input = document.querySelector(`.pdf-ink-style-menu input[aria-label="${label}"]`);
+		input.value = String(value);
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+	}, { label, value });
+const chipText = () => page.locator('.pdf-ink-toolbar .pdf-ink-style-chip').textContent();
 const box = async (i) => page.locator('.pdf-ink-page').nth(i).boundingBox();
 
 /** Mouse stroke through page points (PDF units) on page i. */
@@ -156,7 +190,7 @@ try {
 	check((await count()) === 3, 'two-finger tap undoes');
 
 	// --- gestures can be switched off right from the toolbar --------------
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	await tb('button[aria-label^="Gestures"]');
 	const undoSwitch = page.locator('.pdf-ink-gesture-menu input[aria-label^="Two-finger"]');
 	check(await undoSwitch.isChecked(), 'Gestures menu opens from the toolbar');
 	check(!(await page.locator('.pdf-ink-gesture-menu input[aria-label^="One-finger"]').isChecked()), 'one-finger tap → eraser is off by default');
@@ -247,7 +281,7 @@ try {
 	// --- add a page --------------------------------------------------------------
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
 	await page.waitForTimeout(200);
-	await page.locator('.pdf-ink-toolbar button[aria-label="Add or delete pages"]').click();
+	await tb('button[aria-label="Add or delete pages"]');
 	await page.locator('.pdf-ink-page-menu button[aria-label="Lined page after this one"]').click();
 	await settle();
 	check((await page.locator('.pdf-ink-page').count()) === 5, 'adding a page shows 5 pages');
@@ -260,7 +294,7 @@ try {
 	check((await allStrokes()).some((s) => s.page.startsWith('+')), 'writing on the new page saves under its own key');
 
 	// --- sidebar: thumbnails + outline ---------------------------------------
-	await page.locator('.pdf-ink-toolbar button[aria-label="Pages and outline"]').click();
+	await tb('button[aria-label="Pages and outline"]');
 	await page.waitForTimeout(500);
 	check((await page.locator('.pdf-ink-thumb').count()) === 5, 'sidebar shows 5 thumbnails');
 	await page.locator('.pdf-ink-sidebar button', { hasText: 'Outline' }).click();
@@ -272,7 +306,7 @@ try {
 	await page.locator('.pdf-ink-sidebar button', { hasText: 'Pages' }).click();
 	await page.waitForTimeout(400);
 	await page.screenshot({ path: `${shots}/v2-2-sidebar.png` });
-	await page.locator('.pdf-ink-toolbar button[aria-label="Pages and outline"]').click();
+	await tb('button[aria-label="Pages and outline"]');
 
 	// --- links -------------------------------------------------------------------
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
@@ -323,13 +357,15 @@ try {
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
 	await page.waitForTimeout(200);
 	await tool('Pen');
-	await page.locator('.pdf-ink-toolbar .pdf-ink-width-slider').fill('0');
-	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()) === '0.1 pt', 'width slider goes down to 0.1 pt');
+	await openStyleMenu();
+	await setSlider('Width', 0);
+	await closeMenu();
+	check((await chipText()).includes('0.1 pt'), 'width slider (in the pen panel) goes down to 0.1 pt');
 	await pencil(0, line(100, 790, 300, 795));
 	await settle();
 	check((await allStrokes()).some((s) => s.width === 0.1), 'a hair-thin stroke is saved at 0.1 pt');
 	await page.locator('.pdf-ink-toolbar button[aria-label="Medium"]').click();
-	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()) === '1.2 pt', 'presets still work');
+	check((await chipText()).includes('1.2 pt'), 'presets still work');
 
 	await pencil(0, line(140, 745, 220, 745));
 	await settle();
@@ -339,23 +375,49 @@ try {
 	await settle();
 	check((await count()) === beforeVertical - 1, 'an up-and-down scribble erases too');
 
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Follow palette"]').click();
-	check((await page.locator('.pdf-ink-follow.is-visible').count()) === 1, 'follow palette appears from the toolbar');
-	const topBefore = await page.evaluate(() => document.querySelector('.pdf-ink-follow').offsetTop);
-	await pencil(0, line(300, 700, 330, 702));
+	// Pen palette (replaced the edge strip in v0.8): floats at 2 o'clock from the pen tip.
+	await tb('button[aria-label^="Pen palette"]');
+	check((await page.evaluate(() => window.__ink.settings.followPalette)) === true, 'the pen palette is switched on from the toolbar');
+	const palette = () =>
+		page.evaluate(() => {
+			const e = document.querySelector('.pdf-ink-pen-palette');
+			const b = e.getBoundingClientRect();
+			return { shown: e.classList.contains('is-shown'), left: b.left, top: b.top, bottom: b.bottom, east: e.classList.contains('is-east') };
+		});
+	const penAt = (x, y) => page.evaluate(([x, y]) => { const r = document.querySelector('.pdf-ink-page').getBoundingClientRect(); const k = r.width / 595; return { x: r.left + x * k, y: r.top + y * k }; }, [x, y]);
+	await pencil(0, line(200, 600, 260, 602));
 	await settle();
 	await page.waitForTimeout(400);
-	const topAfter = await page.evaluate(() => document.querySelector('.pdf-ink-follow').offsetTop);
-	check(topAfter > topBefore + 100, `follow palette slides down with the pen (${topBefore} → ${topAfter}px)`);
-	const limit = await page.evaluate(() => {
-		const f = document.querySelector('.pdf-ink-follow');
-		return f.offsetTop + f.offsetHeight <= document.querySelector('.pdf-ink-stage').clientHeight * 0.96 + 1;
-	});
-	check(limit, 'and stops at its lower limit');
-	await page.locator('.pdf-ink-follow button[aria-label="Highlighter"]').click();
-	check((await currentTool()) === 'highlighter', 'tools can be picked from the follow palette');
+	const p1 = await palette();
+	const tip1 = await penAt(260, 602);
+	check(p1.shown && p1.east && p1.left > tip1.x && p1.bottom < tip1.y, `it appears at 2 o'clock from the pen (pen ${Math.round(tip1.x)},${Math.round(tip1.y)} → palette ${Math.round(p1.left)},${Math.round(p1.bottom)})`);
+	await pencil(0, line(120, 700, 180, 702));
+	await settle();
+	await page.waitForTimeout(500);
+	const p2 = await palette();
+	const tip2 = await penAt(180, 702);
+	check(p2.top > p1.top + 80 && p2.left > tip2.x && p2.bottom < tip2.y, 'it follows the pen to the next line');
+	// Pencil hover: still while hovering idly, gone when the Pencil leaves hover range, back by the pen
+	const hover = (x, y) => page.evaluate(([x, y]) => { const r = document.querySelector('.pdf-ink-page').getBoundingClientRect(); const k = r.width / 595; document.querySelector('.pdf-ink-page canvas').dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'pen', buttons: 0, clientX: r.left + x * k, clientY: r.top + y * k })); }, [x, y]);
+	await page.waitForTimeout(800);
+	for (let j = 0; j < 8; j++) await hover(200 + j * 10, 660 - j * 8);
+	await page.waitForTimeout(300);
+	const p3 = await palette();
+	check(Math.abs(p3.left - p2.left) < 1 && Math.abs(p3.top - p2.top) < 1, 'hovering without writing, it stands still (so it can be tapped)');
+	await page.evaluate(() => document.querySelector('.pdf-ink-stage').dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'pen' })));
+	await page.waitForTimeout(700);
+	check(!(await palette()).shown, 'lifting the Pencil out of hover range hides it');
+	await hover(150, 400);
+	await page.waitForTimeout(300);
+	const p4 = await palette();
+	const tip4 = await penAt(150, 400);
+	check(p4.shown && p4.left > tip4.x && p4.bottom < tip4.y, 'it comes back next to the pen');
+	await page.locator('.pdf-ink-pen-palette button[aria-label="Highlighter"]').click();
+	check((await currentTool()) === 'highlighter', 'tools can be picked from the pen palette');
+	await page.screenshot({ path: `${shots}/v8-pen-palette.png` });
 	await tool('Pen');
-	await page.screenshot({ path: `${shots}/v3-1-follow.png` });
+	await tb('button[aria-label^="Pen palette"]');
+	check(!(await palette()).shown, 'and switched off again');
 
 	const pagesBefore = await page.locator('.pdf-ink-page').count();
 	await page.locator('.pdf-ink-add-page').scrollIntoViewIfNeeded();
@@ -366,7 +428,7 @@ try {
 
 	await page.locator('.pdf-ink-toolbar button[aria-label="More"]').click();
 	const items = await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item').allTextContents();
-	check(items.some((t) => t.includes('Practise scribble to erase')) && items.some((t) => t.includes('follow palette')), '⋯ menu lists the practice pad and follow palette');
+	check(items.some((t) => t.includes('Practise scribble to erase')) && items.some((t) => t.includes('pen palette')), '⋯ menu lists the practice pad and pen palette');
 	await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item', { hasText: 'Practise' }).click();
 	const pad = await page.locator('.pdf-ink-pad-canvas').boundingBox();
 	await page.mouse.move(pad.x + 40, pad.y + 60);
@@ -406,7 +468,7 @@ try {
 	check((await count()) === beforeTriple - 1, 'the next stroke erases');
 	check((await currentTool()) === 'pen', 'lifting the Pencil goes back to the pen');
 	// switch to double-tap in the ✋ menu
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	await tb('button[aria-label^="Gestures"]');
 	await page.locator('.pdf-ink-gesture-menu button[aria-label="2 taps for the eraser"]').click();
 	await page.keyboard.press('Escape');
 	check((await page.evaluate(() => window.__ink.settings.eraserTapCount)) === 2, 'the ✋ menu switches the eraser to double-tap');
@@ -421,7 +483,7 @@ try {
 	check((await count()) === beforeDouble - 1 && (await currentTool()) === 'pen', 'erase one stroke, lift, back to the pen');
 	await page.evaluate(() => (window.__ink.settings.eraserTapCount = 3));
 
-	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await nib('Fountain pen');
 	const cursive = Array.from({ length: 120 }, (_, j) => {
 		const t = (j / 120) * Math.PI * 2 * 6;
 		return [90 + 2.4 * t + 4 * Math.sin(t), 600 - 9 * (1 - Math.cos(t)), 0.35 + 0.3 * Math.sin(t / 2) ** 2];
@@ -429,7 +491,7 @@ try {
 	await pencil(0, cursive);
 	await settle();
 	check((await allStrokes()).some((s) => s.nib === 'fountain'), 'fountain pen strokes are saved with their nib');
-	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	await nib('Ballpoint pen');
 	await pencil(0, cursive.map(([x, y, q]) => [x, y + 40, q]));
 	await settle();
 	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v4-fountain-vs-ball.png` });
@@ -447,19 +509,19 @@ try {
 	check(!!pencilStroke && pencilStroke.tilt?.length === pencilStroke.pts.length / 3, 'pencil strokes keep how upright the Pencil was at every point');
 	check(!!pencilStroke && Math.max(...pencilStroke.tilt) >= 0.95 && Math.min(...pencilStroke.tilt) <= 0.3, 'from upright (1.0) to tilted (~0.2)');
 	await tool('Pen');
-	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await nib('Fountain pen');
 	await pencil(0, Array.from({ length: 30 }, (_, j) => [100 + j * 5, 120 + Math.sin(j / 2) * 6, 0.5, 0.6, 0.3]));
 	await settle();
 	const nibbed = (await allStrokes()).filter((x) => x.nib === 'fountain').pop();
 	const expected = 0.3 + Math.PI / 2 - Math.PI; // nib edge across the barrel, folded into (-90°, 90°]
 	check(!!nibbed && Math.abs(nibbed.nibAngle - expected) < 0.05, `fountain nib follows the Pencil's direction (nib ${nibbed?.nibAngle} ≈ ${expected.toFixed(2)})`);
-	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
-	for (let z = 0; z < 2; z++) await page.locator('.pdf-ink-toolbar button[aria-label="Zoom in"]').click();
+	await nib('Ballpoint pen');
+	for (let z = 0; z < 2; z++) await tb('button[aria-label="Zoom in"]');
 	await page.waitForTimeout(500);
 	await page.evaluate(() => { const sc = document.querySelector('.pdf-ink-scroller'); const k = document.querySelector('.pdf-ink-page').getBoundingClientRect().width / 595; sc.scrollTop = 80 * k; sc.scrollLeft = 60 * k; });
 	await page.waitForTimeout(600);
 	await page.screenshot({ path: `${shots}/v5-pencil.png` });
-	await page.locator('.pdf-ink-toolbar button[aria-label="Fit width"]').click();
+	await tb('button[aria-label="Fit width"]');
 
 	// --- v0.6: ink prediction draws ahead of the Pencil (but is never saved)
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
@@ -522,7 +584,7 @@ try {
 			return n;
 		}, { i, x, y, r });
 	await tool('Pen');
-	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await nib('Fountain pen');
 	const marks = [
 		['tap', [[540, 740, 0.3]]],
 		['tiny dash', [[540, 770, 0.4], [541, 770.4, 0.45], [542, 770.8, 0.45], [543, 771, 0.4]]],
@@ -592,7 +654,7 @@ try {
 	check(wetVsDry.emptyBefore && wetVsDry.sameSize && wetVsDry.inked > 100, `wet ink is drawn on a layer matching the page's ink (${wetVsDry.inked} px, area empty: ${wetVsDry.emptyBefore}, same size: ${wetVsDry.sameSize})`);
 	check(wetVsDry.differ === 0, `lifting the Pencil changes no pixels (${wetVsDry.differ} differ)`);
 	check(!wetVsDry.wetLeft, 'nothing is left on the wet layer after lifting');
-	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	await nib('Ballpoint pen');
 
 	// --- v0.7: brush pen, opacity, fountain thick–thin
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
@@ -624,22 +686,10 @@ try {
 		}, top);
 	const wave = (top, f) => Array.from({ length: 40 }, (_, j) => [110 + j * 3.5, top + 15 + 5 * Math.sin(j / 4), f]);
 	const strokeAt = async (top) => (await allStrokes()).find((st) => st.page === '1' && Math.abs(st.pts[0] - 110) < 0.01 && Math.abs(st.pts[1] - (top + 15)) < 0.01);
-	const setSlider = (label, value) =>
-		page.evaluate(({ label, value }) => {
-			const input = document.querySelector(`.pdf-ink-style-menu input[aria-label="${label}"]`);
-			input.value = String(value);
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-			input.dispatchEvent(new Event('change', { bubbles: true }));
-		}, { label, value });
-	const openStyleMenu = async () => {
-		await page.locator('.pdf-ink-toolbar button[aria-label="Opacity and more"]').click();
-		await page.waitForSelector('.pdf-ink-style-menu');
-	};
-	const closeMenu = () => page.keyboard.press('Escape');
 
 	await tool('Pen');
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Brush pen"]').click();
-	check(await page.locator('.pdf-ink-toolbar button[aria-label^="Brush pen"]').evaluate((b) => b.classList.contains('is-active')), 'the pen has a Brush type next to Ball and Fountain');
+	await nib('Brush pen');
+	check((await page.evaluate(() => window.__ink.editor.prefs.pen.nib)) === 'brush' && (await chipText()).startsWith('Brush'), 'the pen has a Brush type next to Ball and Fountain');
 	const lightTop = await freeStrip();
 	await pencil(0, wave(lightTop, 0.1));
 	await settle();
@@ -658,7 +708,7 @@ try {
 	check(await page.locator('.pdf-ink-style-menu input[aria-label="Thick–thin"]').evaluate((i) => i.closest('.pdf-ink-style-row').classList.contains('is-hidden')), 'thick–thin is only offered for the fountain pen');
 	await setSlider('Opacity', 50);
 	check((await page.evaluate(() => window.__ink.editor.prefs.pen.opacity)) === 0.5, 'the opacity slider sets the pen to 50%');
-	check((await page.locator('.pdf-ink-toolbar .pdf-ink-width-label').textContent()).includes('50%'), 'the toolbar shows the opacity next to the width');
+	check((await chipText()).includes('50%'), 'the toolbar shows the opacity next to the width');
 	await closeMenu();
 	const halfTop = await freeStrip(heavyTop + 30);
 	await pencil(0, wave(halfTop, 0.9));
@@ -667,7 +717,7 @@ try {
 	const halfStroke = await strokeAt(halfTop);
 	check(halfStroke?.opacity === 0.5 && half.n > 50 && half.max < 160, `a 50% stroke is saved with its opacity and drawn see-through (darkest ${half.max}/255)`);
 
-	await page.locator('.pdf-ink-toolbar button[aria-label="Fountain pen: thick and thin strokes"]').click();
+	await nib('Fountain pen');
 	await openStyleMenu();
 	check(!(await page.locator('.pdf-ink-style-menu input[aria-label="Thick–thin"]').evaluate((i) => i.closest('.pdf-ink-style-row').classList.contains('is-hidden'))), 'the fountain pen offers thick–thin');
 	await setSlider('Thick–thin', 20);
@@ -684,8 +734,37 @@ try {
 	await openStyleMenu();
 	await setSlider('Thick–thin', 80);
 	await closeMenu();
-	await page.locator('.pdf-ink-toolbar button[aria-label="Ballpoint pen"]').click();
+	await nib('Ballpoint pen');
 	check((await page.evaluate(() => window.__ink.editor.prefs.pen.contrast)) === undefined, 'thick–thin back at the default is not stored');
+
+	// --- v0.8: one-row toolbar (no jumping), » menu, tap the pen again for its settings
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	const bar = () =>
+		page.evaluate(() => {
+			const t = document.querySelector('.pdf-ink-toolbar').getBoundingClientRect();
+			const m = document.querySelector('.pdf-ink-more').getBoundingClientRect();
+			const u = document.querySelector('.pdf-ink-toolbar button[aria-label="Undo"]').getBoundingClientRect();
+			return { h: Math.round(t.height), pinned: m.bottom <= t.bottom && m.width > 0 && u.width > 0 && u.bottom <= t.bottom, stageTop: Math.round(document.querySelector('.pdf-ink-stage').getBoundingClientRect().top) };
+		});
+	const bars = [];
+	for (const t of ['pen', 'pencil', 'highlighter', 'eraser', 'lasso', 'laser', 'text', 'pen']) {
+		await page.evaluate((t) => window.__ink.editor.setTool(t), t);
+		await page.waitForTimeout(60);
+		bars.push(await bar());
+	}
+	check(new Set(bars.map((b) => b.h)).size === 1 && new Set(bars.map((b) => b.stageTop)).size === 1, `the toolbar keeps one height for every tool, so the pages never jump (${bars.map((b) => b.h).join(', ')} px)`);
+	check(bars.every((b) => b.pinned), 'undo, redo and ⋯ always stay on the bar');
+	await page.locator('.pdf-ink-toolbar button[aria-label="More tools"]').click();
+	const overflowed = await page.locator('.pdf-ink-overflow-menu button').evaluateAll((bs) => bs.map((b) => b.getAttribute('aria-label')));
+	check(overflowed.includes('Zoom in'), `what doesn't fit is in the » menu (${overflowed.length} buttons)`);
+	await page.locator('.pdf-ink-overflow-menu button[aria-label="Zoom in"]').click();
+	await closeMenu();
+	check((await page.locator('.pdf-ink-overflow-menu').count()) === 0 && (await page.locator('.pdf-ink-toolbar-row button[aria-label="Zoom in"]').count()) === 1, 'the buttons go back to the bar when the » menu closes');
+	await tb('button[aria-label="Fit width"]');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Pen"]').click();
+	check((await page.locator('.pdf-ink-style-menu').count()) === 1, 'tapping the pen you already hold opens its settings');
+	await closeMenu();
+	await page.locator('.pdf-ink-toolbar').screenshot({ path: `${shots}/v8-toolbar.png` });
 
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {

@@ -160,11 +160,25 @@ try {
 	await page.locator('.pdf-ink-toolbar button[aria-label="More"]').click();
 	await page.locator('.pdf-ink-more-menu .pdf-ink-menu-item', { hasText: 'Hide title bar' }).click();
 
+	// One-row toolbar: buttons that don't fit live behind ».
+	const tb = async (selector) => {
+		const onBar = page.locator(`.pdf-ink-toolbar ${selector}`).first();
+		if ((await onBar.count()) && (await onBar.isVisible())) return onBar.click();
+		await page.locator('.pdf-ink-toolbar button[aria-label="More tools"]').click();
+		await page.locator(`.pdf-ink-overflow-menu ${selector}`).first().click();
+		if (await page.locator('.pdf-ink-overflow-menu').count()) await page.keyboard.press('Escape');
+	};
+	const toolbarRows = await page.evaluate(() => {
+		const t = document.querySelector('.pdf-ink-toolbar').getBoundingClientRect();
+		return [...document.querySelectorAll('.pdf-ink-toolbar .pdf-ink-btn')].filter((b) => b.getClientRects().length).every((b) => b.getBoundingClientRect().bottom <= t.bottom + 1) && t.height < 60;
+	});
+	check(toolbarRows, 'the toolbar is a single row in Obsidian');
+
 	// Gestures menu, text selection, adding a page, export.
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Gestures"]').click();
+	await tb('button[aria-label^="Gestures"]');
 	check((await page.locator('.pdf-ink-gesture-menu input').count()) === 6, 'Gestures menu opens with 6 switches (incl. triple-tap)');
 	await page.keyboard.press('Escape');
-	await page.locator('.pdf-ink-toolbar button[aria-label^="Select text"]').click();
+	await tb('button[aria-label^="Select text"]');
 	const spans = await page.waitForSelector('.pdf-ink-page .textLayer span', { timeout: 10000 }).then(() => true).catch(() => false);
 	check(spans, "text selection works with Obsidian's pdf.js (text layer rendered)");
 	await page.locator('.pdf-ink-toolbar button[aria-label="Pen"]').click();

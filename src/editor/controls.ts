@@ -21,7 +21,8 @@ import { drawStroke } from '../render';
 export type IconFn = (el: HTMLElement, name: string) => void;
 
 export interface StyleActions {
-	setTool(tool: ToolId): void;
+	/** `anchor`: the tool button that was tapped. */
+	setTool(tool: ToolId, anchor?: HTMLElement): void;
 	setColor(color: string): void;
 	/** `done` is false while a slider is being dragged. */
 	setWidth(width: number, done: boolean): void;
@@ -33,8 +34,20 @@ export interface StyleActions {
 
 export interface StyleExtraActions {
 	/** `done` is false while a slider is being dragged. */
+	setWidth(width: number, done: boolean): void;
+	setNib(nib: Nib): void;
 	setOpacity(opacity: number, done: boolean): void;
 	setContrast(contrast: number, done: boolean): void;
+}
+
+/** What the toolbar's style chip says, e.g. "Fountain · 1.2 pt · 50%". */
+export function styleSummary(prefs: ToolPrefs, tool: InkTool): string {
+	const style = prefs[tool];
+	const parts: string[] = [];
+	if (tool === 'pen') parts.push(NIBS.find((n) => n.nib === (style.nib ?? 'ball'))?.label ?? 'Ball');
+	parts.push(`${formatWidth(style.width)} pt`);
+	if ((style.opacity ?? 1) < 1) parts.push(`${Math.round((style.opacity ?? 1) * 100)}%`);
+	return parts.join(' · ');
 }
 
 export function iconButton(parent: HTMLElement, icon: IconFn, name: string, label: string, onClick: () => void): HTMLButtonElement {
@@ -54,7 +67,8 @@ export class ToolButtons {
 	constructor(parent: HTMLElement, icon: IconFn, actions: Pick<StyleActions, 'setTool'>, tools: ToolId[] = TOOL_IDS) {
 		for (const id of tools) {
 			const info = TOOL_INFO[id];
-			this.buttons.set(id, iconButton(parent, icon, info.icon, info.label, () => actions.setTool(id)));
+			const b: HTMLButtonElement = iconButton(parent, icon, info.icon, info.label, () => actions.setTool(id, b));
+			this.buttons.set(id, b);
 		}
 	}
 
@@ -79,10 +93,17 @@ export class StyleControls {
 	private modeButtons = new Map<EraserMode, HTMLElement>();
 	private nibButtons = new Map<Nib, HTMLElement>();
 
+	private chip: HTMLButtonElement | null = null;
+
+	/**
+	 * `compact` (the toolbar): colours, size dots and a chip that opens the style panel
+	 * (pen type, width slider, opacity, thick–thin). Otherwise (the hold palette) the pen
+	 * types and the width slider are shown inline.
+	 */
 	constructor(
 		readonly el: HTMLElement,
 		private readonly actions: StyleActions,
-		private readonly icon: IconFn = () => {},
+		private readonly compact = false,
 	) {}
 
 	update(prefs: ToolPrefs): void {
@@ -103,6 +124,7 @@ export class StyleControls {
 		this.nibButtons.clear();
 		this.customSwatch = null;
 		this.customInput = null;
+		this.chip = null;
 		this.tool = tool;
 
 		if (tool === 'eraser') {
@@ -120,7 +142,7 @@ export class StyleControls {
 		}
 		if (!isInkTool(tool)) return;
 
-		if (tool === 'pen' && this.actions.setNib) {
+		if (tool === 'pen' && this.actions.setNib && !this.compact) {
 			const nibs = g.createDiv({ cls: 'pdf-ink-nibs' });
 			for (const { nib, label, title } of NIBS) {
 				const b = nibs.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button', 'aria-label': title } });
@@ -164,6 +186,19 @@ export class StyleControls {
 			});
 			this.sizeButtons.push({ el: b, width });
 		});
+		const openMenu = this.actions.openStyleMenu;
+		if (this.compact && openMenu) {
+			const chip: HTMLButtonElement = sizes.createEl('button', {
+				cls: 'pdf-ink-chip pdf-ink-style-chip',
+				attr: { type: 'button', 'aria-label': 'Pen settings: type, width, opacity' },
+			});
+			chip.addEventListener('click', (e) => {
+				e.preventDefault();
+				openMenu(chip);
+			});
+			this.chip = chip;
+			return;
+		}
 		// Fine control, all the way down to hair-thin lines.
 		const slider = sizes.createEl('input', {
 			cls: 'pdf-ink-width-slider',
@@ -175,11 +210,6 @@ export class StyleControls {
 		slider.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
 		this.slider = slider;
 		this.widthLabel = sizes.createSpan({ cls: 'pdf-ink-width-label' });
-		const openMenu = this.actions.openStyleMenu;
-		if (openMenu) {
-			const more: HTMLButtonElement = iconButton(sizes, this.icon, 'sliders-horizontal', 'Opacity and more', () => openMenu(more));
-			more.addClass('pdf-ink-style-more');
-		}
 	}
 
 	private updateInk(prefs: ToolPrefs, tool: InkTool): void {
@@ -201,6 +231,14 @@ export class StyleControls {
 		if (this.slider && document.activeElement !== this.slider) this.slider.value = String(sliderFromWidth(tool, style.width));
 		const opacity = style.opacity ?? 1;
 		this.widthLabel?.setText(`${formatWidth(style.width)} pt${opacity < 1 ? ` · ${Math.round(opacity * 100)}%` : ''}`);
+		if (this.chip) {
+			// The pen type can be dropped when the toolbar is tight (CSS: .is-tight).
+			const summary = styleSummary(prefs, tool);
+			const cut = tool === 'pen' ? summary.indexOf(' · ') + 3 : 0;
+			this.chip.empty();
+			if (cut > 0) this.chip.createSpan({ cls: 'pdf-ink-chip-nib', text: summary.slice(0, cut - 1) });
+			this.chip.createSpan({ text: summary.slice(cut) });
+		}
 	}
 }
 
@@ -211,7 +249,20 @@ export class StyleControls {
 export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: StyleExtraActions): (prefs: ToolPrefs) => void {
 	const W = 220;
 	const H = 56;
+	const title = parent.createDiv({ cls: 'pdf-ink-menu-title' });
 	const preview = parent.createEl('canvas', { cls: 'pdf-ink-style-preview', attr: { 'aria-hidden': 'true' } });
+	const nibButtons = new Map<Nib, HTMLElement>();
+	if (tool === 'pen') {
+		const nibs = parent.createDiv({ cls: 'pdf-ink-menu-row pdf-ink-style-nibs' });
+		for (const { nib, label, title: t } of NIBS) {
+			const b = nibs.createEl('button', { cls: 'pdf-ink-chip', text: label, attr: { type: 'button', 'aria-label': t } });
+			b.addEventListener('click', (e) => {
+				e.preventDefault();
+				actions.setNib(nib);
+			});
+			nibButtons.set(nib, b);
+		}
+	}
 	const d = Math.min(3, window.devicePixelRatio || 1);
 	preview.width = W * d;
 	preview.height = H * d;
@@ -232,6 +283,7 @@ export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: St
 		input.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
 		return { wrap, value, input };
 	};
+	const width = row('Width', 'Hair-thin', 'Broad', 0, 1000, (v, done) => actions.setWidth(widthFromSlider(tool, v), done));
 	const opacity = row('Opacity', 'See-through', 'Solid', Math.round(OPACITY_MIN * 100), 100, (v, done) => actions.setOpacity(v / 100, done));
 	const contrast = row('Thick–thin', 'Even', 'Calligraphic', 0, Math.round(CONTRAST_MAX * 100), (v, done) => actions.setContrast(v / 100, done));
 
@@ -241,6 +293,11 @@ export function buildStyleExtras(parent: HTMLElement, tool: InkTool, actions: St
 		const c = style.contrast ?? DEFAULT_CONTRAST;
 		const fountain = tool === 'pen' && style.nib === 'fountain';
 		contrast.wrap.toggleClass('is-hidden', !fountain);
+		const nib = NIBS.find((n) => n.nib === (style.nib ?? 'ball'));
+		title.setText(tool === 'pen' && nib ? nib.title.split(':')[0] : TOOL_INFO[tool].label.split(':')[0]);
+		for (const [n, b] of nibButtons) b.toggleClass('is-active', n === (style.nib ?? 'ball'));
+		width.value.setText(`${formatWidth(style.width)} pt`);
+		if (document.activeElement !== width.input) width.input.value = String(sliderFromWidth(tool, style.width));
 		opacity.value.setText(`${Math.round(o * 100)}%`);
 		contrast.value.setText(`${Math.round(c * 100)}%`);
 		if (document.activeElement !== opacity.input) opacity.input.value = String(Math.round(o * 100));
