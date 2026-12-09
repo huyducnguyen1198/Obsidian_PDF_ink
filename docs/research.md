@@ -273,6 +273,11 @@ from a newer format version is never written.
   mean per stroke → `nibAngle`), altitude drives a new Pencil tool (per-point `tilt`:
   width up to 3.5×, lighter, seeded graphite grain). Pencil double-tap, squeeze and
   barrel roll remain unavailable to plugins.
+- **v0.6 (done):** ink prediction, our own take on Apple's predicted touches. It
+  extrapolates the last ~24 ms of Pencil motion about one frame ahead (max 14 px, damped
+  on turns, off on reversals, retracts after 45 ms), draws it only, and never saves it.
+  Benchmarks showed full live redraw costs <1 ms for normal strokes (<2 ms at 4,000
+  points), so incremental/chunked live rendering was not worth its complexity.
 - **Next:** text boxes, images and stickers, ruler, ink in embeds, tiled rendering for
   sharp deep zoom.
 - **Research:** handwriting search through an opt-in OCR service.

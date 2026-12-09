@@ -58,6 +58,7 @@ src/pages.ts               page order with inserted pages
 src/store.ts               load → merge → save cycle (queued; never drops strokes)
 src/render.ts              stroke drawing (perfect-freehand), shared with export
 src/shapes.ts              shape recognition, scribble detection (Easy/Normal/Strict)
+src/predict.ts             ink prediction (draw slightly ahead of the Pencil; never saved)
 src/geometry.ts            eraser/lasso hit testing, partial-erase splitting
 src/templates.ts           blank / lined / grid / dotted page backgrounds
 src/export.ts              annotated PDF export (pdf-lib)

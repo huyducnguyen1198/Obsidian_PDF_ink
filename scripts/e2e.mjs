@@ -454,6 +454,53 @@ try {
 	await page.screenshot({ path: `${shots}/v5-pencil.png` });
 	await page.locator('.pdf-ink-toolbar button[aria-label="Fit width"]').click();
 
+	// --- v0.6: ink prediction draws ahead of the Pencil (but is never saved)
+	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));
+	await page.waitForTimeout(200);
+	await tool('Pen');
+	const probe = (predict) => page.evaluate(async (predict) => {
+		window.__ink.settings.inkPrediction = predict;
+		const pageEl = document.querySelector('.pdf-ink-page');
+		const r = pageEl.getBoundingClientRect();
+		const k = r.width / 595;
+		const target = pageEl.querySelector('canvas') ?? pageEl;
+		const y = predict ? 560 : 600;
+		const t = (x) => ({ identifier: 4, clientX: r.left + x * k, clientY: r.top + y * k, force: 0.5, touchType: 'stylus', target });
+		const fire = (type, x) => {
+			const ev = new Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, 'changedTouches', { value: [t(x)] });
+			Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t(x)] });
+			target.dispatchEvent(ev);
+		};
+		const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+		let x = 100;
+		fire('touchstart', x);
+		for (let i = 0; i < 12; i++) {
+			await wait(8);
+			x += 8; // fast stroke to the right
+			fire('touchmove', x);
+		}
+		await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+		// Is there ink on the live layer ~7 px past the last real point?
+		const live = document.querySelector('.pdf-ink-live');
+		const stage = live.getBoundingClientRect();
+		const d = live.width / stage.width;
+		const px = Math.round((r.left + x * k + 7 - stage.left) * d);
+		const py = Math.round((r.top + y * k - stage.top) * d);
+		const alpha = live.getContext('2d').getImageData(px, py, 1, 1).data[3];
+		fire('touchend', x);
+		return { alpha, lastX: x };
+	}, predict);
+	const ahead = await probe(true);
+	await settle();
+	const savedEnd = (await allStrokes()).filter((st) => Math.abs(st.pts[1] - 560) < 1).pop();
+	check(ahead.alpha > 0, 'with prediction, ink is drawn just ahead of the Pencil while writing');
+	check(!!savedEnd && Math.abs(savedEnd.pts[savedEnd.pts.length - 3] - ahead.lastX) < 0.01, 'the saved stroke ends at the real last point (prediction is never saved)');
+	const noPredict = await probe(false);
+	await settle();
+	check(noPredict.alpha === 0, 'with prediction off, nothing is drawn ahead');
+	await page.evaluate(() => (window.__ink.settings.inkPrediction = true));
+
 	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {
 	console.error(err);

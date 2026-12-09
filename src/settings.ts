@@ -176,6 +176,16 @@ export class PdfInkSettingTab extends PluginSettingTab {
 				}),
 			);
 
+		new Setting(containerEl)
+			.setName('Predict ink (less lag)')
+			.setDesc('Draws a few milliseconds ahead of the Pencil so the line keeps up with the tip, like native note apps. The guess is never saved.')
+			.addToggle((t) =>
+				t.setValue(settings.gestures.inkPrediction).onChange(async (value) => {
+					settings.gestures.inkPrediction = value;
+					await save();
+				}),
+			);
+
 		new Setting(containerEl).setName('Display').setHeading();
 		new Setting(containerEl)
 			.setName('Hide the title bar')

@@ -44,6 +44,8 @@ export interface PagePoint {
 	/** Apple Pencil / stylus angles in radians, when the device reports them. */
 	altitude?: number;
 	azimuth?: number;
+	/** Event time (ms, performance.now() clock), for ink prediction. */
+	t?: number;
 }
 
 /** Drawing helpers for the live (overlay) canvas. */
@@ -67,6 +69,8 @@ export interface EditorContext {
 	readonly scribbleSensitivity: ScribbleSensitivity;
 	/** Fountain nib takes its angle from the Pencil's azimuth. */
 	readonly followPencilAngle: boolean;
+	/** Draw a little ahead of the Pencil to hide lag. */
+	readonly inkPrediction: boolean;
 	scaleOf(slot: PageSlot): number;
 	slotByKey(key: string): PageSlot | undefined;
 	/** Apply a change, record it for undo, redraw and save. */

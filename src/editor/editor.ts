@@ -47,6 +47,8 @@ export interface EditorSettings {
 	hideTitleBar: boolean;
 	/** Fountain nib takes its angle from how you hold the Pencil. */
 	followPencilAngle: boolean;
+	/** Draw slightly ahead of the Pencil to hide input lag. */
+	inkPrediction: boolean;
 }
 
 type BooleanSetting = { [K in keyof EditorSettings]: EditorSettings[K] extends boolean ? K : never }[keyof EditorSettings];
@@ -154,7 +156,8 @@ function isStylus(t: Touch): boolean {
 	return (t as Touch & { touchType?: string }).touchType === 'stylus';
 }
 
-type Angles = { altitude?: number; azimuth?: number };
+/** Pencil angles plus the event time. */
+type Angles = { altitude?: number; azimuth?: number; t?: number };
 
 /** Apple Pencil angles from a touch (iPad). */
 function touchAngles(t: Touch): Angles {
@@ -318,6 +321,9 @@ export class PdfInkEditor {
 			},
 			get followPencilAngle() {
 				return settings.followPencilAngle;
+			},
+			get inkPrediction() {
+				return settings.inkPrediction;
 			},
 			scaleOf: (slot) => this.scaleOf(slot),
 			slotByKey: (key) => this.slotMap.get(key),
@@ -1647,7 +1653,7 @@ export class PdfInkEditor {
 			e.preventDefault();
 			e.stopPropagation();
 			if (this.active?.source === 'pointer' && this.active.pointerType === 'pen') this.cancelInput();
-			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target, undefined, touchAngles(stylus));
+			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target, undefined, { ...touchAngles(stylus), t: e.timeStamp });
 			return;
 		}
 		// Finger(s). While the Pencil is writing, a resting palm must not scroll.
@@ -1662,7 +1668,7 @@ export class PdfInkEditor {
 		const a = this.active;
 		if (a?.source === 'touch') {
 			for (const t of Array.from(e.changedTouches)) {
-				if (t.identifier === a.id) this.moveInput(t.clientX, t.clientY, pressureCurve(t.force), touchAngles(t));
+				if (t.identifier === a.id) this.moveInput(t.clientX, t.clientY, pressureCurve(t.force), { ...touchAngles(t), t: e.timeStamp });
 			}
 			e.preventDefault();
 			e.stopPropagation();
@@ -1765,7 +1771,7 @@ export class PdfInkEditor {
 		if (this.active || this.prefs.tool === 'text') return;
 		const eraserButton = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
 		const pressure = e.pointerType === 'pen' ? pressureCurve(e.pressure) : 0.5;
-		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined, pointerAngles(e))) return;
+		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined, { ...pointerAngles(e), t: e.timeStamp })) return;
 		try {
 			this.scroller.setPointerCapture(e.pointerId);
 		} catch {
@@ -1790,7 +1796,7 @@ export class PdfInkEditor {
 		if (a.source !== 'pointer' || e.pointerId !== a.id) return;
 		const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
 		for (const ev of events.length ? events : [e]) {
-			this.moveInput(ev.clientX, ev.clientY, a.pointerType === 'pen' ? pressureCurve(ev.pressure) : 0.5, pointerAngles(ev));
+			this.moveInput(ev.clientX, ev.clientY, a.pointerType === 'pen' ? pressureCurve(ev.pressure) : 0.5, { ...pointerAngles(ev), t: ev.timeStamp });
 		}
 		e.preventDefault();
 	}

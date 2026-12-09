@@ -628,3 +628,47 @@ describe('pencil and Pencil angle', () => {
 		expect(pencilAlpha(flat)).toBeLessThan(pencilAlpha(upright));
 	});
 });
+
+describe('ink prediction', () => {
+	it('draws a little ahead along the Pencil\'s direction', async () => {
+		const { predictAhead } = await import('../src/predict');
+		// moving right at 1 unit/ms (zoom 1 → 1 px/ms), samples every 8 ms
+		const samples = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 8, y: 50, t: 1000 + i * 8 }));
+		const out = predictAhead(samples, 1040 + 4, { pxPerUnit: 1 });
+		expect(out).toHaveLength(2);
+		const [x, y] = out[1];
+		expect(y).toBeCloseTo(50);
+		expect(x).toBeGreaterThan(140);
+		expect(x - 140).toBeLessThanOrEqual(14.01); // capped at 14 px
+	});
+
+	it('does not guess when the Pencil stopped, barely moves, or reverses', async () => {
+		const { predictAhead } = await import('../src/predict');
+		const moving = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 8, y: 50, t: 1000 + i * 8 }));
+		expect(predictAhead(moving, 1040 + 100, { pxPerUnit: 1 })).toEqual([]); // stale: stopped
+		const still = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 0.01, y: 50, t: 1000 + i * 8 }));
+		expect(predictAhead(still, 1044, { pxPerUnit: 1 })).toEqual([]);
+		const reversing = [
+			{ x: 100, y: 50, t: 1000 },
+			{ x: 110, y: 50, t: 1008 },
+			{ x: 120, y: 50, t: 1016 },
+			{ x: 112, y: 50, t: 1024 },
+		];
+		expect(predictAhead(reversing, 1028, { pxPerUnit: 1 })).toEqual([]);
+	});
+
+	it('predicts less on a curve than on a straight line', async () => {
+		const { predictAhead } = await import('../src/predict');
+		const straight = Array.from({ length: 6 }, (_, i) => ({ x: 100 + i * 2, y: 50, t: 1000 + i * 8 }));
+		const turning = [
+			{ x: 100, y: 50, t: 1000 },
+			{ x: 102, y: 50, t: 1008 },
+			{ x: 104, y: 50, t: 1016 },
+			{ x: 106, y: 50, t: 1024 },
+			{ x: 107.4, y: 51.4, t: 1032 },
+			{ x: 107.4, y: 53.4, t: 1040 },
+		];
+		const len = (pts: [number, number][], from: { x: number; y: number }) => (pts.length ? Math.hypot(pts[1][0] - from.x, pts[1][1] - from.y) : 0);
+		expect(len(predictAhead(turning, 1044, { pxPerUnit: 1 }), turning[5])).toBeLessThan(len(predictAhead(straight, 1044, { pxPerUnit: 1 }), straight[5]));
+	});
+});

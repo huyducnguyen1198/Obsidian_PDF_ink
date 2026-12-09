@@ -76,7 +76,7 @@ async function main() {
 	const settings: EditorSettings = {
 		twoFingerUndo: true, fingerTapToggle: false, holdPalette: true, tripleTapEraser: true, eraserTapCount: 3, holdShapes: true, scribbleErase: true,
 		scribbleSensitivity: 'normal', followPalette: false, followSide: 'left', followDistance: 120, followTop: 4, followBottom: 96,
-		hideTitleBar: true, followPencilAngle: true,
+		hideTitleBar: true, followPencilAngle: true, inkPrediction: true,
 	};
 	const samples: unknown[] = [];
 	const openPad = () => {

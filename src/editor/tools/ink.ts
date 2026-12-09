@@ -1,6 +1,7 @@
 import { eraserHitsStroke, strokeBounds } from '../../geometry';
 import { InkStroke, InkTool, newId, RemovedStroke, ShapeKind } from '../../model';
 import { drawStroke } from '../../render';
+import { predictAhead, TimedPoint } from '../../predict';
 import { isScribble, recognizeShape, straightLine } from '../../shapes';
 import type { EditorContext, LiveDraw, PagePoint, PageSlot, ToolHandler } from '../types';
 
@@ -27,6 +28,9 @@ export class InkHandler implements ToolHandler {
 	/** Running (doubled-angle) average of the Pencil's azimuth, for the fountain nib. */
 	private az = { c: 0, s: 0, w: 0 };
 	private startedAt = 0;
+	/** Recent samples with times, for prediction. */
+	private samples: TimedPoint[] = [];
+	private retractTimer = 0;
 
 	constructor(private readonly ctx: EditorContext, private readonly tool: InkTool) {}
 
@@ -43,6 +47,7 @@ export class InkHandler implements ToolHandler {
 		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
 		this.az = { c: 0, s: 0, w: 0 };
 		this.startedAt = performance.now();
+		this.samples = [{ x: p.x, y: p.y, t: p.t ?? performance.now() }];
 		this.trackAngle(p);
 		this.ctx.requestLive();
 	}
@@ -59,6 +64,8 @@ export class InkHandler implements ToolHandler {
 			}
 			return;
 		}
+		this.samples.push({ x: p.x, y: p.y, t: p.t ?? performance.now() });
+		if (this.samples.length > 12) this.samples.shift();
 		const n = live.pts.length;
 		const minDist = 0.4 / this.ctx.scaleOf(live.slot);
 		if (Math.hypot(p.x - live.pts[n - 3], p.y - live.pts[n - 2]) < minDist) return;
@@ -176,6 +183,26 @@ export class InkHandler implements ToolHandler {
 	drawLive(L: LiveDraw): void {
 		const live = this.live;
 		if (!live || !L.page(live.slot)) return;
-		drawStroke(L.ctx, live, false);
+		const predicted = this.ctx.inkPrediction && !live.shape ? predictAhead(this.samples, performance.now(), { pxPerUnit: L.scaleOf(live.slot) }) : [];
+		if (!predicted.length) {
+			drawStroke(L.ctx, live, false);
+			return;
+		}
+		// Draw the guess as a short extension of the real stroke (never saved).
+		const n = live.pts.length;
+		const pressure = live.pts[n - 1];
+		const tilt = live.tilt;
+		drawStroke(
+			L.ctx,
+			{
+				...live,
+				pts: live.pts.concat(predicted.flatMap(([x, y]) => [x, y, pressure])),
+				tilt: tilt ? tilt.concat(predicted.map(() => tilt[tilt.length - 1])) : undefined,
+			},
+			false,
+		);
+		// If the Pencil stops, pull the guess back in.
+		window.clearTimeout(this.retractTimer);
+		this.retractTimer = window.setTimeout(() => this.ctx.requestLive(), 45);
 	}
 }

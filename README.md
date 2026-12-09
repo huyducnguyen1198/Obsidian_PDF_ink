@@ -16,7 +16,7 @@ other devices along with the rest of your vault.
 ## Features
 
 **Writing**
-- ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored.
+- ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored, and **ink prediction** keeps the line right at the tip
 - 🖊️ **Pen** with pressure: **ballpoint**, or **fountain** with thick-and-thin strokes that turn with the angle you hold the Pencil at
 - ✏️ **Pencil** with a graphite grain: hold it upright for fine lines, tilt it over to shade
 - 🖍️ **Highlighter** that sits under your writing
@@ -134,6 +134,7 @@ If you rename or move the PDF inside Obsidian, its ink file moves with it.
   easier scribble to erase with a practice pad · hidden title bar
 - [x] **v0.4:** triple-tap eraser · fountain pen · scribble detection tuned on real handwriting
 - [x] **v0.5:** Pencil tool (tilt to shade) · fountain nib follows the Pencil's angle
+- [x] **v0.6:** ink prediction (less lag)
 - [ ] **Next:** text boxes, images and stickers, ruler, ink shown inside embedded PDFs (`![[file.pdf]]`)
 
 ## Contributing
