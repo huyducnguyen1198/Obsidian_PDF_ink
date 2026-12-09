@@ -32,8 +32,10 @@ export interface InkStroke {
 	shape?: ShapeKind;
 	/** Pen nib: "fountain" = calligraphic thick/thin, "brush" = width follows pressure. Absent = ballpoint. */
 	nib?: 'fountain' | 'brush';
-	/** Fountain nib edge angle in radians (from the Pencil's azimuth). Absent = 45°. */
+	/** Fountain nib edge angle in radians (from the Pencil's azimuth). Absent = 45°. Average over the stroke. */
 	nibAngle?: number;
+	/** Fountain only: the nib edge angle at each point (turning the Pencil turns the nib mid-stroke). */
+	nibs?: number[];
 	/** Fountain only: how much the line swells, 0 (even) … 1 (hairline to full). Absent = DEFAULT_CONTRAST. */
 	contrast?: number;
 	/** 0 … 1. Absent = opaque. */
@@ -92,11 +94,11 @@ export interface Change {
 export const FORMAT_ID = 'obsidian-pdf-ink';
 /**
  * Newest format this version reads. v3 = brush nib, opacity, fountain contrast;
- * v4 = dashed and dotted lines. Files are written in the lowest version that holds
- * them, so older plugin versions keep working; given a newer file they open it
+ * v4 = dashed and dotted lines; v5 = a fountain nib angle per point. Files are
+ * written in the lowest version that holds them, so older plugin versions keep working; given a newer file they open it
  * read-only instead of losing those strokes' looks on save.
  */
-export const FORMAT_VERSION = 4;
+export const FORMAT_VERSION = 5;
 /** Fountain thick–thin when a stroke doesn't say (the look before contrast existed). */
 export const DEFAULT_CONTRAST = 0.8;
 
@@ -105,8 +107,9 @@ export function formatVersionFor(data: InkData): number {
 	let version = 2;
 	for (const list of data.strokes.values()) {
 		for (const s of list) {
-			if (s.dash) return 4;
-			if (s.nib === 'brush' || s.opacity !== undefined || s.contrast !== undefined) version = 3;
+			if (s.nibs) return 5;
+			if (s.dash) version = Math.max(version, 4);
+			if (s.nib === 'brush' || s.opacity !== undefined || s.contrast !== undefined) version = Math.max(version, 3);
 		}
 	}
 	return version;
@@ -350,6 +353,7 @@ function canonicalStroke(s: InkStroke): InkStroke {
 	if (s.shape) out.shape = s.shape;
 	if (s.nib) out.nib = s.nib;
 	if (typeof s.nibAngle === 'number') out.nibAngle = s.nibAngle;
+	if (s.nibs) out.nibs = s.nibs;
 	if (typeof s.contrast === 'number') out.contrast = s.contrast;
 	if (typeof s.opacity === 'number') out.opacity = s.opacity;
 	if (s.dash) out.dash = s.dash;
@@ -394,7 +398,7 @@ function isFiniteNumber(v: unknown): v is number {
 
 const SHAPES: ShapeKind[] = ['line', 'rect', 'ellipse', 'triangle', 'polygon'];
 
-/** Parses a sidecar file (format v1 to v4). Throws on structurally invalid files. */
+/** Parses a sidecar file (format v1 to v5). Throws on structurally invalid files. */
 export function parseInk(text: string): InkData {
 	const data = JSON.parse(text) as unknown;
 	if (!data || typeof data !== 'object') throw new Error('Ink file is not a JSON object');
@@ -425,6 +429,7 @@ export function parseInk(text: string): InkData {
 			if (s.shape && SHAPES.includes(s.shape)) stroke.shape = s.shape;
 			if (s.nib === 'fountain' || s.nib === 'brush') stroke.nib = s.nib;
 			if (isFiniteNumber(s.nibAngle)) stroke.nibAngle = s.nibAngle;
+			if (stroke.nib === 'fountain' && Array.isArray(s.nibs) && s.nibs.length === stroke.pts.length / 3 && s.nibs.every(isFiniteNumber)) stroke.nibs = s.nibs;
 			if (isFiniteNumber(s.contrast)) stroke.contrast = Math.min(1, Math.max(0, s.contrast));
 			if (isFiniteNumber(s.opacity) && s.opacity < 1) stroke.opacity = Math.max(0.05, s.opacity);
 			if (s.dash === 'dash' || s.dash === 'dot') stroke.dash = s.dash;

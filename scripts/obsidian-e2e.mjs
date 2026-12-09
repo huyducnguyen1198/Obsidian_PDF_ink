@@ -286,6 +286,34 @@ try {
 	check(/^Untitled notebook.*\.pdf$/.test(made), `on iPad, tapping "New note" makes a PDF notebook (${made}; button reads "${labelled.trim()}")`);
 	await page.waitForTimeout(800);
 	await page.screenshot({ path: join(shots, 'obsidian-3-ipad-notebook.png') });
+	// The pen panel on iPad: the width chip opens it, with solid / dashed / dotted, and no
+	// chip may be cut off, even with big text (on an iPad, Obsidian scales button text
+	// with the note font size and iOS text size).
+	const clipped = () =>
+		page.evaluate(() => {
+			const menu = document.querySelector('.pdf-ink-style-menu').getBoundingClientRect();
+			return [...document.querySelectorAll('.pdf-ink-style-menu .pdf-ink-chip')]
+				.filter((b) => b.scrollWidth > b.clientWidth + 1 || b.getBoundingClientRect().right > menu.right + 0.5 || b.getBoundingClientRect().left < menu.left - 0.5)
+				.map((b) => b.textContent);
+		});
+	for (const [label, size] of [['normal', null], ['big', '21px'], ['huge', '26px']]) {
+		await page.evaluate((size) => {
+			for (const [k, f] of [['--font-ui-smaller', 0.8], ['--font-ui-small', 0.937], ['--font-ui-medium', 1]]) {
+				if (size) document.body.style.setProperty(k, `calc(${size} * ${f})`);
+				else document.body.style.removeProperty(k);
+			}
+		}, size);
+		await page.locator('.pdf-ink-toolbar .pdf-ink-style-chip').click();
+		await page.waitForSelector('.pdf-ink-style-menu', { timeout: 3000 }).catch(() => {});
+		const lines = await page.locator('.pdf-ink-style-menu .pdf-ink-line-chip').evaluateAll((bs) => bs.map((b) => b.textContent));
+		const cut = await clipped();
+		check(lines.join(',') === 'Solid,Dashed,Dotted' && cut.length === 0, `on iPad with ${label} text, the pen panel shows Solid / Dashed / Dotted, nothing cut off${cut.length ? ' — cut: ' + cut.join(', ') : ''}`);
+		await page.locator('.pdf-ink-style-menu').screenshot({ path: join(shots, `obsidian-4-ipad-pen-panel-${label}.png`) });
+		await page.keyboard.press('Escape');
+	}
+	await page.evaluate(() => {
+		for (const k of ['--font-ui-smaller', '--font-ui-small', '--font-ui-medium']) document.body.style.removeProperty(k);
+	});
 } catch (err) {
 	console.error(err);
 	failed++;

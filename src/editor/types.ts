@@ -76,6 +76,8 @@ export interface EditorContext {
 	readonly scribbleSensitivity: ScribbleSensitivity;
 	/** Fountain nib takes its angle from the Pencil's azimuth. */
 	readonly followPencilAngle: boolean;
+	/** The nib angle to start a fountain stroke with (hover angle, else the last stroke's). */
+	startNibAngle(): number;
 	/** Draw a little ahead of the Pencil to hide lag. */
 	readonly inkPrediction: boolean;
 	scaleOf(slot: PageSlot): number;
@@ -102,6 +104,8 @@ export interface ToolHandler {
 	cancel(): void;
 	/** Finish the stroke being drawn but hand it back instead of saving it (a tap that may be a gesture). */
 	detach?(): InkStroke | null;
+	/** The fountain nib's angle at the tip while drawing with it, else null. */
+	nibAngle?(): number | null;
 	/** The Pencil has been held still mid-stroke. */
 	hold?(p: PagePoint): void;
 	drawLive?(live: LiveDraw): void;

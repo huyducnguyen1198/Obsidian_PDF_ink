@@ -223,6 +223,8 @@ try {
 	await page.locator('.pdf-ink-palette button[aria-label="#d62f2f"]').click();
 	const active = await page.evaluate(() => document.querySelector('.pdf-ink-toolbar .pdf-ink-swatch.is-active')?.style.getPropertyValue('--swatch'));
 	check(active === '#d62f2f', 'picking red in the palette sets the pen colour');
+	check((await page.locator('.pdf-ink-palette button[aria-label="Dashed line"]').count()) === 1, 'the palette also offers solid / dashed / dotted lines');
+	await page.locator('.pdf-ink-palette').screenshot({ path: `${shots}/v9-hold-palette.png` });
 	await page.keyboard.press('Escape');
 
 	// --- draw a rough box and hold → it snaps to a rectangle ----------------
@@ -702,7 +704,7 @@ try {
 	const heavy = await stripInk(heavyTop);
 	check(brushes.length === 2, 'brush strokes are saved as brush');
 	check(heavy.n > light.n * 2, `pressing harder makes the brush broader (${light.n} → ${heavy.n} px)`);
-	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version === 3, 'a file with brush strokes is saved as format v3');
+	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version >= 3, 'a file with brush strokes is saved as format v3 or newer');
 
 	await openStyleMenu();
 	check((await page.locator('.pdf-ink-style-menu canvas.pdf-ink-style-preview').count()) === 1, 'the style panel shows a preview stroke');
@@ -769,7 +771,7 @@ try {
 		return changes;
 	}, dashTop);
 	check(runs >= 20, `and is drawn with gaps (${runs / 2} dashes along 150 pt)`);
-	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version === 4, 'a file with dashed lines is saved as format v4');
+	check(JSON.parse(await page.evaluate(() => localStorage.getItem(`ink:${window.__ink.pdfName}.ink.json`))).version >= 4, 'a file with dashed lines is saved as format v4 or newer');
 	// hold still at the end of a box: it snaps to a dashed rectangle
 	await openStyleMenu();
 	await page.locator('.pdf-ink-style-menu button[aria-label="Dotted line"]').click();
@@ -804,6 +806,132 @@ try {
 	await page.locator('.pdf-ink-style-menu button[aria-label="Solid line"]').click();
 	await closeMenu();
 	check((await page.evaluate(() => window.__ink.editor.prefs.pen.dash)) === undefined, 'back to solid');
+
+	// --- v0.9.3: the fountain pen's hover tip is a short line along the nib's edge
+	await nib('Fountain pen');
+	/** Hover the Pencil (no touch) at a page point, tilted by tiltX/tiltY degrees; returns the drawn tip's direction. */
+	const hoverTip = (x, y, tiltX, tiltY) =>
+		page.evaluate(
+			async ({ x, y, tiltX, tiltY }) => {
+				const pageEl = document.querySelector('.pdf-ink-page');
+				const r = pageEl.getBoundingClientRect();
+				const k = r.width / 595;
+				const target = pageEl.querySelector('canvas');
+				for (let i = 0; i < 4; i++) {
+					target.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'pen', buttons: 0, clientX: r.left + x * k + i * 0.2, clientY: r.top + y * k, tiltX, tiltY }));
+				}
+				await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+				const live = document.querySelector('.pdf-ink-live');
+				const stage = live.getBoundingClientRect();
+				const d = live.width / stage.width;
+				const cx = (r.left + x * k - stage.left) * d;
+				const cy = (r.top + y * k - stage.top) * d;
+				const R = Math.round(30 * d);
+				const img = live.getContext('2d').getImageData(Math.round(cx - R), Math.round(cy - R), 2 * R, 2 * R).data;
+				let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+				for (let j = 0; j < 2 * R; j++)
+					for (let i = 0; i < 2 * R; i++)
+						if (img[(j * 2 * R + i) * 4 + 3] > 60) {
+							n++; sx += i; sy += j; sxx += i * i; syy += j * j; sxy += i * j;
+						}
+				if (n < 5) return { n, angle: NaN };
+				const mx = sx / n, my = sy / n;
+				const vxx = sxx / n - mx * mx, vyy = syy / n - my * my, vxy = sxy / n - mx * my;
+				return { n, angle: 0.5 * Math.atan2(2 * vxy, vxx - vyy), long: Math.sqrt(Math.max(vxx, vyy) / Math.max(1e-6, Math.min(vxx, vyy))) };
+			},
+			{ x, y, tiltX, tiltY },
+		);
+	const sameAxis = (a, b) => Math.abs(Math.sin(a - b)) < 0.2;
+	const leanRight = await hoverTip(300, 500, 40, 0); // Pencil pointing right → nib edge vertical
+	check(leanRight.n > 5 && leanRight.long > 2.5 && sameAxis(leanRight.angle, Math.PI / 2), `hovering with the fountain pen shows a nib line, turned with the Pencil (${leanRight.angle.toFixed(2)} rad, vertical)`);
+	const leanDown = await hoverTip(300, 500, 0, 40); // pointing down → edge horizontal
+	check(sameAxis(leanDown.angle, 0), `turn the Pencil and the line turns (${leanDown.angle.toFixed(2)} rad, horizontal)`);
+	// Upright Pencil (no usable direction): the line keeps the last fountain stroke's nib angle.
+	await page.evaluate(() => document.querySelector('.pdf-ink-scroller').dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'pen' })));
+	const lastNib = (await allStrokes()).filter((st) => st.nib === 'fountain' && st.nibAngle !== undefined).at(-1)?.nibAngle;
+	const upright = await hoverTip(300, 500, 0, 0);
+	check(lastNib !== undefined && sameAxis(upright.angle, lastNib), `held upright, it shows the last stroke's nib angle (${upright.angle.toFixed(2)} ≈ ${lastNib})`);
+	await page.evaluate(() => document.querySelector('.pdf-ink-scroller').dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'pen' })));
+	await nib('Ballpoint pen');
+	const ball = await hoverTip(300, 500, 40, 0);
+	check(ball.n > 0 && ball.long < 1.6, 'other pens keep a round tip');
+	await page.evaluate(() => document.querySelector('.pdf-ink-scroller').dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'pen' })));
+
+	// --- v0.10: a real nib: the stroke is what the nib sweeps, and it turns with the Pencil
+	await nib('Fountain pen');
+	const turnTop = await freeStrip(120);
+	// Straight to the right, turning the Pencil a quarter turn: nib edge from upright (across
+	// the motion: full width) to flat (along it: a hairline). The nib line shows at the tip.
+	const turning = await page.evaluate(async (top) => {
+		window.__ink.settings.inkPrediction = false;
+		const pageEl = document.querySelector('.pdf-ink-page');
+		const r = pageEl.getBoundingClientRect();
+		const k = r.width / 595;
+		const target = pageEl.querySelector('canvas');
+		const n = 60;
+		const at = (i) => ({ x: 110 + i * 2.5, y: top + 15, az: (Math.PI / 2) * (i / (n - 1)) });
+		const t = (q) => ({ identifier: 8, clientX: r.left + q.x * k, clientY: r.top + q.y * k, force: 0.45, touchType: 'stylus', altitudeAngle: 0.8, azimuthAngle: q.az, target });
+		const fire = (type, q) => {
+			const ev = new Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, 'changedTouches', { value: [t(q)] });
+			Object.defineProperty(ev, 'touches', { value: type === 'touchend' ? [] : [t(q)] });
+			target.dispatchEvent(ev);
+		};
+		const frame = () => new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+		fire('touchstart', at(0));
+		for (let i = 1; i < n; i++) {
+			await new Promise((res) => setTimeout(res, 4));
+			fire('touchmove', at(i));
+		}
+		await frame();
+		// the nib line at the tip, on the live layer: which way does it run?
+		const live = document.querySelector('.pdf-ink-live');
+		const stage = live.getBoundingClientRect();
+		const d = live.width / stage.width;
+		const tip = at(n - 1);
+		const cx = (r.left + tip.x * k - stage.left) * d;
+		const cy = (r.top + tip.y * k - stage.top) * d;
+		const R = Math.round(24 * d);
+		const img = live.getContext('2d').getImageData(Math.round(cx - R), Math.round(cy - R), 2 * R, 2 * R).data;
+		let m = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+		for (let j = 0; j < 2 * R; j++)
+			for (let i = 0; i < 2 * R; i++)
+				if (img[(j * 2 * R + i) * 4 + 3] > 40) {
+					m++; sx += i; sy += j; sxx += i * i; syy += j * j; sxy += i * j;
+				}
+		const mx = sx / m, my = sy / m;
+		const tipAngle = m > 5 ? 0.5 * Math.atan2(2 * (sxy / m - mx * my), sxx / m - mx * mx - (syy / m - my * my)) : NaN;
+		fire('touchend', at(n - 1));
+		window.__ink.settings.inkPrediction = true;
+		await frame();
+		// thick at the start, a hairline at the end
+		const c = pageEl.querySelector('canvas.pdf-ink-ink');
+		const s = c.width / 595;
+		const column = (x) => {
+			const col = c.getContext('2d').getImageData(Math.round(x * s), Math.round((top + 5) * s), 1, Math.round(20 * s)).data;
+			let h = 0;
+			for (let j = 3; j < col.length; j += 4) if (col[j] > 40) h++;
+			return h / s;
+		};
+		return { tipAngle, tipPixels: m, start: column(118), end: column(250) };
+	}, turnTop);
+	await settle();
+	const turned = await strokeAt(turnTop);
+	const nibsSaved = turned?.nibs ?? [];
+	check(nibsSaved.length === turned?.pts.length / 3 && Math.abs(nibsSaved.at(-1)) < 0.2 && Math.abs(nibsSaved[8]) > 1.2, `the nib angle is saved at every point, turning with the Pencil (${nibsSaved[8]} → ${nibsSaved.at(-1)})`);
+	check(turning.start > turning.end * 2.5, `the stroke is what the nib sweeps: full width across it, a hairline along it (${turning.start.toFixed(2)} → ${turning.end.toFixed(2)} pt)`);
+	check(turning.tipPixels > 5 && Math.abs(Math.sin(turning.tipAngle)) < 0.35, `while writing, the nib line stays at the tip and turns with the Pencil (${turning.tipAngle.toFixed(2)} rad)`);
+	// Partial eraser: the pieces keep the nib angle they had at each point.
+	await tool('Eraser');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Erase only the part you touch"]').click();
+	await pencil(0, [[185, turnTop + 5, 0.5], [185, turnTop + 25, 0.5]]);
+	await settle();
+	const nibPieces = (await allStrokes()).filter((st) => st.page === '1' && st.nib === 'fountain' && Math.abs(st.pts[1] - (turnTop + 15)) < 1);
+	check(nibPieces.length === 2 && nibPieces.every((p) => p.nibs?.length === p.pts.length / 3) && nibPieces[0].nibs[0] === nibsSaved[0], `erasing the middle leaves two pieces that keep their nib angles (${nibPieces.length} pieces)`);
+	await page.locator('.pdf-ink-toolbar button[aria-label="Erase whole strokes"]').click();
+	await tool('Pen');
+	await page.locator('.pdf-ink-page').first().screenshot({ path: `${shots}/v10-turning-nib.png` });
+	await nib('Ballpoint pen');
 
 	// --- v0.8: one-row toolbar (no jumping), » menu, tap the pen again for its settings
 	await page.evaluate(() => (document.querySelector('.pdf-ink-scroller').scrollTop = 0));

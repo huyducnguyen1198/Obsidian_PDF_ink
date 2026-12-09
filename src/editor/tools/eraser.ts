@@ -56,8 +56,10 @@ export class EraserHandler implements ToolHandler {
 			for (const r of doc.removeByIds(new Set([s.id]))) this.forget(r);
 			pieces.forEach((pts, j) => {
 				const piece = { ...s, id: newId(), pts };
-				// Pencil pieces keep the stroke's average shading.
-				if (s.tilt?.length) piece.tilt = new Array(pts.length / 3).fill(Math.round((s.tilt.reduce((a, b) => a + b, 0) / s.tilt.length) * 100) / 100);
+				// Each piece keeps the shading (pencil tilt) and nib angle it had at every point.
+				const from = nearestPoints(s.pts, pts);
+				if (s.tilt?.length === s.pts.length / 3) piece.tilt = from.map((k) => s.tilt![k]);
+				if (s.nibs?.length === s.pts.length / 3) piece.nibs = from.map((k) => s.nibs![k]);
 				doc.add(key, piece, found.index + j);
 				this.added.set(piece.id, { page: key, stroke: piece, index: found.index + j });
 			});
@@ -111,4 +113,23 @@ export class EraserHandler implements ToolHandler {
 		L.ctx.lineWidth = 1.5;
 		L.ctx.stroke();
 	}
+}
+
+/**
+ * For each point of a piece cut out of a stroke, the index of the original point it lies
+ * nearest to (pieces run along the stroke in order, so the search only moves forward).
+ */
+function nearestPoints(original: readonly number[], piece: readonly number[]): number[] {
+	const n = original.length / 3;
+	const out: number[] = [];
+	let k = 0;
+	for (let i = 0; i < piece.length; i += 3) {
+		const d = (j: number) => Math.hypot(original[j * 3] - piece[i], original[j * 3 + 1] - piece[i + 1]);
+		// Move forward while the next original point is at least as close.
+		let best = k;
+		for (let j = k; j < n && j <= k + 64; j++) if (d(j) <= d(best)) best = j;
+		k = best;
+		out.push(best);
+	}
+	return out;
 }

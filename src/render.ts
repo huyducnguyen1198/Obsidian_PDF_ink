@@ -2,7 +2,7 @@ import { getStrokeOutlinePoints, getStrokePoints, StrokeOptions } from 'perfect-
 import { DEFAULT_CONTRAST, InkStroke } from './model';
 
 /** Anything drawable: a saved stroke or the one being drawn right now. */
-export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'tilt' | 'contrast' | 'opacity' | 'dash'>;
+export type DrawableStroke = Pick<InkStroke, 'tool' | 'color' | 'width' | 'pts' | 'shape' | 'nib' | 'nibAngle' | 'nibs' | 'tilt' | 'contrast' | 'opacity' | 'dash'>;
 
 const PEN_OPTIONS: StrokeOptions = {
 	thinning: 0.55,
@@ -81,79 +81,23 @@ export function centerline(stroke: DrawableStroke): number[] {
 
 /** Fountain pen nib held at 45°: thin when moving along the nib edge, thick across it. */
 const NIB_ANGLE = -Math.PI / 4;
+export const DEFAULT_NIB_ANGLE = NIB_ANGLE;
 
-const FOUNTAIN_OPTIONS: StrokeOptions = {
-	thinning: 1,
-	smoothing: 0.6,
-	streamline: 0.35,
-	simulatePressure: false,
-	easing: (t) => t,
-};
+/**
+ * The fountain nib's edge for a Pencil pointing this way (azimuth, radians): the edge
+ * sits across the barrel. Folded into (−π/2, π/2], like a stroke's `nibAngle`.
+ */
+export function nibEdge(azimuth: number): number {
+	let edge = Math.atan2(Math.sin(2 * azimuth), Math.cos(2 * azimuth)) / 2 + Math.PI / 2;
+	if (edge > Math.PI / 2) edge -= Math.PI;
+	return edge;
+}
 
 /** Running length along a stroke at each point. */
 function arcLengths(pts: readonly number[], n: number): Float64Array {
 	const s = new Float64Array(n);
 	for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(pts[i * 3] - pts[i * 3 - 3], pts[i * 3 + 1] - pts[i * 3 - 2]);
 	return s;
-}
-
-/**
- * The fountain nib reads the stroke's direction by fitting a line through the points
- * around each one, weighted by distance along the stroke (Gaussian, this σ in pt).
- * The iPad reports the Pencil on a pixel grid, so slow parts of a stroke (where it
- * starts and ends) arrive as tiny stair-steps; a fitted line averages them out, where
- * a point-to-point direction flipped the width thick/thin on every step. Tested on a
- * grid-snapped cursive line: 4× closer to the true width at slow speed than before.
- */
-const NIB_SIGMA_PT = 0.9;
-
-/**
- * Turns direction + pressure into a per-point width for the fountain nib.
- * `contrast`: the thinnest line is (1 − contrast) of the thickest. (Exported for tests.)
- */
-export function fountainPoints(pts: readonly number[], nibAngle = NIB_ANGLE, contrast = DEFAULT_CONTRAST): number[][] {
-	const n = Math.floor(pts.length / 3);
-	const s = arcLengths(pts, n);
-	const sigma = NIB_SIGMA_PT;
-	const reach = 2.5 * sigma;
-	const out: number[][] = [];
-	let lo = 0;
-	let hi = 0;
-	for (let i = 0; i < n; i++) {
-		while (s[i] - s[lo] > reach) lo++;
-		if (hi < i) hi = i;
-		while (hi + 1 < n && s[hi + 1] - s[i] <= reach) hi++;
-		// Sparse samples (fast strokes): always look at least one point either way.
-		const from = Math.min(lo, Math.max(0, i - 1));
-		const to = Math.max(hi, Math.min(n - 1, i + 1));
-		// Weighted centre, then the axis of the points around it (no sign needed: the nib is symmetric).
-		let sw = 0;
-		let mx = 0;
-		let my = 0;
-		for (let j = from; j <= to; j++) {
-			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
-			sw += w;
-			mx += w * pts[j * 3];
-			my += w * pts[j * 3 + 1];
-		}
-		mx /= sw;
-		my /= sw;
-		let sxx = 0;
-		let syy = 0;
-		let sxy = 0;
-		for (let j = from; j <= to; j++) {
-			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
-			const dx = pts[j * 3] - mx;
-			const dy = pts[j * 3 + 1] - my;
-			sxx += w * dx * dx;
-			syy += w * dy * dy;
-			sxy += w * dx * dy;
-		}
-		const across = sxx + syy > 1e-18 ? Math.abs(Math.sin(0.5 * Math.atan2(2 * sxy, sxx - syy) - nibAngle)) : 0.6;
-		const pressure = pts[i * 3 + 2];
-		out.push([pts[i * 3], pts[i * 3 + 1], 0.5 * (1 - contrast + contrast * across) * (0.7 + 0.6 * pressure)]);
-	}
-	return out;
 }
 
 /** A flick shorter than this where the Pencil lands or lifts is a hook, not writing (pt). */
@@ -196,6 +140,7 @@ function withoutHooks(stroke: DrawableStroke): DrawableStroke {
 	if (from === 0 && to === n - 1) return stroke;
 	const trimmed: DrawableStroke = { ...stroke, pts: pts.slice(from * 3, (to + 1) * 3) };
 	if (stroke.tilt?.length === n) trimmed.tilt = stroke.tilt.slice(from, to + 1);
+	if (stroke.nibs?.length === n) trimmed.nibs = stroke.nibs.slice(from, to + 1);
 	return trimmed;
 }
 
@@ -347,6 +292,151 @@ function convexHull(points: number[][]): number[][] {
 	return lower.slice(0, -1).concat(upper.slice(0, -1));
 }
 
+// --- fountain nib ---------------------------------------------------------------
+// The fountain pen is a nib, not a round brush: a small flat ellipse (length = the pen
+// width, thickness = the thin share set by thick–thin), turned by the angle you hold the
+// Pencil at (a stroke may turn as you turn the Pencil). A stroke is exactly the area the
+// nib sweeps: thick across the edge, a hairline along it, nib-shaped at both ends.
+
+/** Samples along the stroke at most this far apart (pt): smooth curves at any zoom. */
+const NIB_STEP_PT = 0.45;
+/** Positions and pressure are smoothed over this much stroke (pt): the iPad's pixel stair-steps. */
+const NIB_SMOOTH_PT = 0.6;
+/** Points on the nib's elliptical outline. */
+const NIB_SEGMENTS = 12;
+/** The thinnest a hairline gets (pt), so it still shows. */
+const NIB_MIN_THICKNESS_PT = 0.1;
+/** A dot (a tap): the ink pools, so the mark is at least this thick (share of the nib's length). */
+const NIB_DOT_THICKNESS = 0.55;
+
+/** Gaussian smoothing along the stroke of x, y and extra per-point values; the ends stay put. */
+function smoothAlong(pts: readonly number[], n: number, sigma: number, extra: readonly number[][]): { x: number[]; y: number[]; extra: number[][] } {
+	const s = arcLengths(pts, n);
+	const x: number[] = [];
+	const y: number[] = [];
+	const out = extra.map(() => [] as number[]);
+	let lo = 0;
+	let hi = 0;
+	for (let i = 0; i < n; i++) {
+		const reach = Math.min(2.5 * sigma, s[i], s[n - 1] - s[i]);
+		while (s[i] - s[lo] > reach) lo++;
+		if (hi < i) hi = i;
+		while (hi + 1 < n && s[hi + 1] - s[i] <= reach) hi++;
+		while (hi > i && s[hi] - s[i] > reach) hi--;
+		let sw = 0;
+		let sx = 0;
+		let sy = 0;
+		const se = extra.map(() => 0);
+		for (let j = lo; j <= hi; j++) {
+			const w = Math.exp(-0.5 * ((s[j] - s[i]) / sigma) ** 2);
+			sw += w;
+			sx += w * pts[j * 3];
+			sy += w * pts[j * 3 + 1];
+			for (let e = 0; e < extra.length; e++) se[e] += w * extra[e][j];
+		}
+		x.push(sx / sw);
+		y.push(sy / sw);
+		for (let e = 0; e < extra.length; e++) out[e].push(se[e] / sw);
+	}
+	return { x, y, extra: out };
+}
+
+/** The nib's outline at one spot. */
+function nibEllipse(cx: number, cy: number, angle: number, length: number, thickness: number, into: number[][]): void {
+	const ca = Math.cos(angle);
+	const sa = Math.sin(angle);
+	for (let k = 0; k < NIB_SEGMENTS; k++) {
+		const phi = (k / NIB_SEGMENTS) * Math.PI * 2;
+		const u = (length / 2) * Math.cos(phi);
+		const v = (thickness / 2) * Math.sin(phi);
+		into.push([cx + u * ca - v * sa, cy + u * sa + v * ca]);
+	}
+}
+
+/**
+ * The fountain stroke as polygons to fill together (non-zero): each one is the area the
+ * nib sweeps between two neighbouring samples (the hull of the nib at both).
+ */
+export function nibPolygons(stroke: DrawableStroke): number[][][] {
+	const body = withoutHooks(stroke);
+	const pts = body.pts;
+	const n = Math.floor(pts.length / 3);
+	if (n === 0 || !(stroke.width > 0)) return [];
+	const size = stroke.width;
+	const contrast = Math.min(1, Math.max(0, stroke.contrast ?? DEFAULT_CONTRAST));
+	const fixed = stroke.nibAngle ?? NIB_ANGLE;
+	const angles = body.nibs?.length === n ? body.nibs : null;
+	// Angles are averaged as doubled-angle vectors (a nib turned 180° is the same nib).
+	const ac: number[] = [];
+	const as: number[] = [];
+	const pressure: number[] = [];
+	for (let i = 0; i < n; i++) {
+		const a = angles ? angles[i] : fixed;
+		ac.push(Math.cos(2 * a));
+		as.push(Math.sin(2 * a));
+		pressure.push(clamp01(pts[i * 3 + 2]));
+	}
+	const sm = n >= 3 ? smoothAlong(pts, n, NIB_SMOOTH_PT, [ac, as, pressure]) : { x: [] as number[], y: [] as number[], extra: [ac, as, pressure] };
+	if (n < 3) for (let i = 0; i < n; i++) (sm.x.push(pts[i * 3]), sm.y.push(pts[i * 3 + 1]));
+	const [sc, ss, sp] = sm.extra;
+
+	// Densify along a Catmull-Rom curve, so fast (sparse) strokes still curve smoothly.
+	const samples: { x: number; y: number; c: number; s: number; p: number }[] = [];
+	for (let i = 0; i < n; i++) {
+		samples.push({ x: sm.x[i], y: sm.y[i], c: sc[i], s: ss[i], p: sp[i] });
+		if (i + 1 >= n) break;
+		const d = Math.hypot(sm.x[i + 1] - sm.x[i], sm.y[i + 1] - sm.y[i]);
+		const m = Math.ceil(d / NIB_STEP_PT);
+		const i0 = Math.max(0, i - 1);
+		const i3 = Math.min(n - 1, i + 2);
+		for (let k = 1; k < m; k++) {
+			const t = k / m;
+			const t2 = t * t;
+			const t3 = t2 * t;
+			const cr = (p0: number, p1: number, p2: number, p3: number) => 0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 + (-p0 + 3 * p1 - 3 * p2 + p3) * t3);
+			samples.push({
+				x: cr(sm.x[i0], sm.x[i], sm.x[i + 1], sm.x[i3]),
+				y: cr(sm.y[i0], sm.y[i], sm.y[i + 1], sm.y[i3]),
+				c: sc[i] + (sc[i + 1] - sc[i]) * t,
+				s: ss[i] + (ss[i + 1] - ss[i]) * t,
+				p: sp[i] + (sp[i + 1] - sp[i]) * t,
+			});
+		}
+	}
+
+	const dot = strokeSpan(pts) < Math.max(BLOT_SPAN_MIN_PT, size);
+	const ellipse = (q: (typeof samples)[number], into: number[][]) => {
+		const length = size * (0.7 + 0.6 * q.p);
+		let thickness = Math.max(NIB_MIN_THICKNESS_PT, length * (1 - contrast));
+		if (dot) thickness = Math.max(thickness, length * NIB_DOT_THICKNESS);
+		nibEllipse(q.x, q.y, Math.atan2(q.s, q.c) / 2, length, thickness, into);
+	};
+	if (dot || samples.length === 1) {
+		const all: number[][] = [];
+		for (const q of samples) ellipse(q, all);
+		return [convexHull(all)];
+	}
+	const polygons: number[][][] = [];
+	let prev: number[][] = [];
+	ellipse(samples[0], prev);
+	for (let i = 1; i < samples.length; i++) {
+		const next: number[][] = [];
+		ellipse(samples[i], next);
+		polygons.push(convexHull(prev.concat(next)));
+		prev = next;
+	}
+	return polygons;
+}
+
+/**
+ * What to fill for an outlined stroke: one smooth outline (pens, pencil) or the fountain
+ * nib's polygons (straight edges, already dense), all filled together.
+ */
+export function inkShape(stroke: DrawableStroke): { polygons: number[][][]; smooth: boolean } {
+	if (stroke.nib === 'fountain') return { polygons: nibPolygons(stroke), smooth: false };
+	return { polygons: [penOutline(stroke)], smooth: true };
+}
+
 /**
  * Outline polygon of a pen or pencil stroke (shared with PDF export).
  *
@@ -371,10 +461,6 @@ export function penOutline(stroke: DrawableStroke): number[][] {
 	const taperEnd = (nominal: number) => Math.min(nominal, length * TAPER_END_SHARE);
 	if (stroke.tool === 'pencil') {
 		return freehand(pencilPoints(body), PENCIL_OPTIONS, size, length, 0, taperEnd(size * 1.5));
-	}
-	if (stroke.nib === 'fountain') {
-		// A nib lands blunt: the stroke starts at the nib's width for that direction (no needle).
-		return freehand(fountainPoints(body.pts, stroke.nibAngle, stroke.contrast), FOUNTAIN_OPTIONS, size, length, 0, taperEnd(size * 1.5));
 	}
 	if (stroke.nib === 'brush') {
 		return freehand(toPointArray(body.pts), BRUSH_OPTIONS, size, length, taperStart(size * 1.5), taperEnd(size * 1.5));
@@ -433,14 +519,21 @@ function buildPath(stroke: DrawableStroke): Path2D {
 	const line = (x: number, y: number) => path.lineTo(x, y);
 	const quad = (cx: number, cy: number, x: number, y: number) => path.quadraticCurveTo(cx, cy, x, y);
 	if (isOutlined(stroke)) {
-		const outline = penOutline(stroke);
-		if (outline.length === 0) return path;
-		if (outline.length < 3) {
-			path.arc(outline[0][0], outline[0][1], stroke.width / 2, 0, Math.PI * 2);
-			return path;
+		const { polygons, smooth } = inkShape(stroke);
+		for (const outline of polygons) {
+			if (outline.length === 0) continue;
+			if (outline.length < 3) {
+				path.moveTo(outline[0][0] + stroke.width / 2, outline[0][1]);
+				path.arc(outline[0][0], outline[0][1], stroke.width / 2, 0, Math.PI * 2);
+				continue;
+			}
+			if (smooth) traceOutline(outline, move, line, quad);
+			else {
+				move(outline[0][0], outline[0][1]);
+				for (let i = 1; i < outline.length; i++) line(outline[i][0], outline[i][1]);
+			}
+			path.closePath();
 		}
-		traceOutline(outline, move, line, quad);
-		path.closePath();
 	} else {
 		// Highlighter, shapes, dashed/dotted lines: constant-width centre line.
 		tracePolyline(centerline(stroke), move, line, quad, !stroke.shape);

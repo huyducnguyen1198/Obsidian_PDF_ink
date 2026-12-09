@@ -23,7 +23,7 @@ import {
 } from 'pdf-lib';
 import type { InkStroke } from './model';
 import type { PageEntry } from './pages';
-import { centerline, dashPattern, isOutlined, pencilAlpha, penOutline, traceOutline, tracePolyline } from './render';
+import { centerline, dashPattern, inkShape, isOutlined, pencilAlpha, traceOutline, tracePolyline } from './render';
 import { templateMarks } from './templates';
 
 export interface ExportInput {
@@ -86,11 +86,21 @@ function strokeOps(s: InkStroke): PDFOperator[] {
 	const [r, g, b] = rgb(s.color);
 	const path = new PathOps();
 	if (isOutlined(s)) {
-		const outline = penOutline(s);
-		if (outline.length === 0) return [];
-		if (outline.length < 3) path.circle(outline[0][0], outline[0][1], s.width / 2);
-		else traceOutline(outline, path.move, path.line, path.quad);
-		return [setFillingRgbColor(r, g, b), ...path.ops, closePath(), fill()];
+		// One fill for all parts (the fountain nib's sweep is many overlapping pieces).
+		const { polygons, smooth } = inkShape(s);
+		const ops: PDFOperator[] = [];
+		for (const outline of polygons) {
+			if (outline.length === 0) continue;
+			const part = new PathOps();
+			if (outline.length < 3) part.circle(outline[0][0], outline[0][1], s.width / 2);
+			else if (smooth) traceOutline(outline, part.move, part.line, part.quad);
+			else {
+				part.move(outline[0][0], outline[0][1]);
+				for (let i = 1; i < outline.length; i++) part.line(outline[i][0], outline[i][1]);
+			}
+			ops.push(...part.ops, closePath());
+		}
+		return ops.length ? [setFillingRgbColor(r, g, b), ...ops, fill()] : [];
 	}
 	tracePolyline(centerline(s), path.move, path.line, path.quad, !s.shape);
 	const dash = dashPattern(s);

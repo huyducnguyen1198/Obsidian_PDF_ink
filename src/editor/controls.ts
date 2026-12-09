@@ -28,6 +28,8 @@ export interface StyleActions {
 	/** `done` is false while a slider is being dragged. */
 	setWidth(width: number, done: boolean): void;
 	setNib?(nib: Nib): void;
+	/** Solid (undefined), dashed or dotted. */
+	setDash?(dash: LineDash | undefined): void;
 	setEraserMode(mode: EraserMode): void;
 	/** Opens the opacity / thick–thin panel under the given button. */
 	openStyleMenu?(anchor: HTMLElement): void;
@@ -96,6 +98,7 @@ export class StyleControls {
 	private widthLabel: HTMLElement | null = null;
 	private modeButtons = new Map<EraserMode, HTMLElement>();
 	private nibButtons = new Map<Nib, HTMLElement>();
+	private lineButtons = new Map<LineDash | undefined, HTMLElement>();
 
 	private chip: HTMLButtonElement | null = null;
 
@@ -115,6 +118,8 @@ export class StyleControls {
 		if (isInkTool(prefs.tool)) this.updateInk(prefs, prefs.tool);
 		for (const [mode, b] of this.modeButtons) b.toggleClass('is-active', mode === prefs.eraserMode);
 		for (const [nib, b] of this.nibButtons) b.toggleClass('is-active', nib === (prefs.pen.nib ?? 'ball'));
+		const dash = isInkTool(prefs.tool) ? prefs[prefs.tool].dash : undefined;
+		for (const [d, b] of this.lineButtons) b.toggleClass('is-active', d === dash);
 	}
 
 	private build(tool: ToolId): void {
@@ -126,6 +131,7 @@ export class StyleControls {
 		this.widthLabel = null;
 		this.modeButtons.clear();
 		this.nibButtons.clear();
+		this.lineButtons.clear();
 		this.customSwatch = null;
 		this.customInput = null;
 		this.chip = null;
@@ -155,6 +161,22 @@ export class StyleControls {
 					this.actions.setNib?.(nib);
 				});
 				this.nibButtons.set(nib, b);
+			}
+		}
+
+		// Solid / dashed / dotted, inline where there's room (the hold palette).
+		const setDash = this.actions.setDash;
+		if (!this.compact && setDash) {
+			const lines = g.createDiv({ cls: 'pdf-ink-nibs pdf-ink-lines' });
+			for (const { dash, label } of LINE_STYLES) {
+				const b = lines.createEl('button', { cls: 'pdf-ink-chip pdf-ink-line-chip', attr: { type: 'button', 'aria-label': `${label} line` } });
+				b.createSpan({ cls: `pdf-ink-line-sample is-${dash ?? 'solid'}` });
+				b.createSpan({ text: label });
+				b.addEventListener('click', (e) => {
+					e.preventDefault();
+					setDash(dash);
+				});
+				this.lineButtons.set(dash, b);
 			}
 		}
 

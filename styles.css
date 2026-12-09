@@ -697,8 +697,12 @@
 }
 
 /* Opacity / thick–thin panel */
+/* Sized by its content: on iPad, Obsidian scales button text with the note font size
+   and iOS text size, so a fixed width cut chips off. */
 .pdf-ink-style-menu {
-	width: 244px;
+	width: max-content;
+	min-width: 244px;
+	max-width: min(380px, calc(100% - 12px));
 }
 
 .pdf-ink-style-nibs,
@@ -706,16 +710,39 @@
 	margin: 0 0 6px;
 }
 
-/* Solid / Dashed / Dotted: each chip shows a little sample of its line */
-.pdf-ink-root button.pdf-ink-line-chip {
+/* Solid / Dashed / Dotted: each chip shows a little sample of its line.
+   Obsidian's iPad theme makes buttons wider, so keep them tight and let the row wrap
+   rather than cut a chip off. */
+.pdf-ink-style-nibs,
+.pdf-ink-style-lines,
+.pdf-ink-lines {
+	flex-wrap: wrap;
+}
+
+.pdf-ink-style-lines {
+	gap: 4px;
+}
+
+/* Chips keep their full width (never squeezed into clipped text); rows wrap instead. */
+.pdf-ink-style-nibs .pdf-ink-chip,
+.pdf-ink-style-lines .pdf-ink-chip,
+.pdf-ink-lines .pdf-ink-chip,
+.pdf-ink-nibs .pdf-ink-chip {
+	flex: 1 0 auto;
+	justify-content: center;
+}
+
+/* (more specific than the general chip padding further down) */
+.pdf-ink-root button.pdf-ink-chip.pdf-ink-line-chip {
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
+	gap: 4px;
+	padding: 0 6px !important;
 }
 
 .pdf-ink-line-sample {
 	display: inline-block;
-	width: 18px;
+	width: 12px;
 	border-top: 2px solid currentColor;
 }
 

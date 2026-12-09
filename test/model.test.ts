@@ -556,11 +556,11 @@ describe('fountain pen', () => {
 	});
 
 	it('draws thin along the 45° nib and thick across it', async () => {
-		const { penOutline } = await import('../src/render');
+		const { inkShape, penOutline } = await import('../src/render');
 		const widthOf = (dx: number, dy: number) => {
 			const pts: number[] = [];
 			for (let i = 0; i <= 40; i++) pts.push(100 + dx * i, 100 + dy * i, 0.5);
-			const outline = penOutline({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain' });
+			const outline = inkShape({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain' }).polygons.flat();
 			// measure the outline's spread perpendicular to the stroke, at the middle
 			const len = Math.hypot(dx, dy);
 			const nx = -dy / len;
@@ -578,6 +578,27 @@ describe('fountain pen', () => {
 });
 
 describe('dots and short strokes', () => {
+	/** Area covered by any of the polygons (sampled on a fine grid). */
+	const unionArea = (polygons: number[][][]) => {
+		const all = polygons.flat();
+		if (!all.length) return 0;
+		const xs = all.map((p) => p[0]);
+		const ys = all.map((p) => p[1]);
+		const step = 0.03;
+		const inside = (poly: number[][], x: number, y: number) => {
+			let c = false;
+			for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+				const [xi, yi] = poly[i];
+				const [xj, yj] = poly[j];
+				if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+			}
+			return c;
+		};
+		let hits = 0;
+		for (let y = Math.min(...ys); y <= Math.max(...ys); y += step)
+			for (let x = Math.min(...xs); x <= Math.max(...xs); x += step) if (polygons.some((p) => p.length > 2 && inside(p, x, y))) hits++;
+		return hits * step * step;
+	};
 	const area = (outline: number[][]) => {
 		let a = 0;
 		for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) a += outline[j][0] * outline[i][1] - outline[i][0] * outline[j][1];
@@ -605,10 +626,10 @@ describe('dots and short strokes', () => {
 	for (const pen of pens) {
 		for (const [name, pts] of marks) {
 			it(`${name} leaves ink with the ${pen.nib ?? pen.tool} ${pen.width}`, async () => {
-				const { penOutline } = await import('../src/render');
+				const { inkShape } = await import('../src/render');
 				const dot = Math.PI * (pen.width / 2) ** 2;
 				// was 0 for the fountain pen and pencil: the dot on an i vanished
-				expect(area(penOutline({ color: '#000', pts, ...pen }))).toBeGreaterThan(dot * 0.3);
+				expect(unionArea(inkShape({ color: '#000', pts, ...pen }).polygons)).toBeGreaterThan(dot * 0.3);
 			});
 		}
 	}
@@ -622,14 +643,17 @@ describe('dots and short strokes', () => {
 		}
 	});
 
-	it('long fountain strokes land blunt and lift to a point', async () => {
-		const { penOutline } = await import('../src/render');
-		const outline = penOutline({ tool: 'pen', color: '#000', width: 2, nib: 'fountain', pts: dash(40, 60) });
-		const nearest = (x: number, y: number) => Math.min(...outline.map(([ox, oy]) => Math.hypot(ox - x, oy - y)));
-		// the start is round, as wide as the nib there; the end closes in on the last point
-		expect(nearest(100, 100)).toBeGreaterThan(0.3);
-		expect(nearest(100, 100)).toBeLessThan(1.2);
-		expect(nearest(132, 124)).toBeLessThan(0.2);
+	it('fountain strokes start and end with the nib itself (no needle points)', async () => {
+		const { inkShape } = await import('../src/render');
+		const outline = inkShape({ tool: 'pen', color: '#000', width: 2, nib: 'fountain', pts: dash(40, 60) }).polygons.flat();
+		// At both ends the ink spans the nib's whole length along its edge (−45°), about 1.6 pt.
+		const along = (x: number, y: number) => {
+			const near = outline.filter(([ox, oy]) => Math.hypot(ox - x, oy - y) < 1.2);
+			const proj = near.map(([ox, oy]) => (ox - x) * Math.SQRT1_2 - (oy - y) * Math.SQRT1_2);
+			return Math.max(...proj) - Math.min(...proj);
+		};
+		expect(along(100, 100)).toBeGreaterThan(1.3);
+		expect(along(132, 124)).toBeGreaterThan(1.3);
 	});
 });
 
@@ -664,10 +688,10 @@ describe('pencil and Pencil angle', () => {
 	};
 
 	it('turning the nib (Pencil held the other way) swaps thick and thin', async () => {
-		const { penOutline } = await import('../src/render');
+		const { inkShape } = await import('../src/render');
 		const line = (dx: number, dy: number) => Array.from({ length: 41 }, (_, i) => [100 + dx * i, 100 + dy * i, 0.5]).flat();
 		const width = (dx: number, dy: number, nibAngle?: number) =>
-			spread(penOutline({ tool: 'pen', color: '#000', width: 4, pts: line(dx, dy), nib: 'fountain', nibAngle }), dx, dy, 100 + dx * 20, 100 + dy * 20);
+			spread(inkShape({ tool: 'pen', color: '#000', width: 4, pts: line(dx, dy), nib: 'fountain', nibAngle }).polygons.flat(), dx, dy, 100 + dx * 20, 100 + dy * 20);
 		// default nib (45° up-right): up-right is thin
 		expect(width(2, 2)).toBeGreaterThan(width(2, -2) * 2);
 		// nib turned the other way: up-right becomes the thick direction
@@ -769,7 +793,7 @@ describe('brush, thick–thin and opacity (format v3)', () => {
 		raw.pages['1'][0] = { ...raw.pages['1'][0], nib: 'quill', contrast: 7, opacity: 1.5 };
 		const [s] = parseInk(JSON.stringify(raw)).strokes.get('1')!;
 		expect([s.nib, s.contrast, s.opacity]).toEqual([undefined, 1, undefined]);
-		raw.version = 5;
+		raw.version = 6;
 		expect(() => parseInk(JSON.stringify(raw))).toThrow(IncompatibleInkVersionError);
 	});
 
@@ -788,11 +812,11 @@ describe('brush, thick–thin and opacity (format v3)', () => {
 	});
 
 	it('fountain thick–thin: 0 is an even line, high contrast makes hairlines', async () => {
-		const { penOutline } = await import('../src/render');
+		const { inkShape } = await import('../src/render');
 		const widthOf = (dx: number, dy: number, contrast: number) => {
 			const pts: number[] = [];
 			for (let i = 0; i <= 40; i++) pts.push(100 + dx * i, 100 + dy * i, 0.5);
-			const outline = penOutline({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain', contrast });
+			const outline = inkShape({ tool: 'pen', color: '#000', width: 4, pts, nib: 'fountain', contrast }).polygons.flat();
 			const len = Math.hypot(dx, dy);
 			const mid = outline.filter(([x, y]) => Math.abs(((x - (100 + dx * 20)) * dx) / len + ((y - (100 + dy * 20)) * dy) / len) < 3);
 			const proj = mid.map(([x, y]) => (x * -dy) / len + (y * dx) / len);
@@ -821,37 +845,37 @@ describe('fountain pen at the start and end of a stroke (0.8.1)', () => {
 		return near.length ? Math.max(...proj) - Math.min(...proj) : 0;
 	};
 
-	it('keeps the nib width steady on a slow line that arrives in pixel stair-steps', async () => {
-		const { fountainPoints } = await import('../src/render');
+	it('keeps an even width on a slow line that arrives in pixel stair-steps', async () => {
+		const { inkShape } = await import('../src/render');
 		// The iPad reports positions on a ~0.23 pt grid; slow strokes come in single steps
-		// (right, down, right, right, down…). The nib must read the line's direction, not each step's.
+		// (right, down, right, right, down…). The nib must follow the line, not each step.
 		const q = 0.23;
 		for (const angle of [0.3, 0.6, 1.1]) {
+			const ux = Math.cos(angle);
+			const uy = Math.sin(angle);
 			const pts: number[] = [];
-			for (let d = 0; d <= 30; d += 0.25) pts.push(Math.round((100 + d * Math.cos(angle)) / q) * q, Math.round((100 + d * Math.sin(angle)) / q) * q, 0.3);
-			const w = fountainPoints(pts).map((p) => p[2]);
-			let worst = 0;
-			for (let i = 1; i < w.length; i++) worst = Math.max(worst, Math.abs(w[i] - w[i - 1]));
-			// The old ±2-sample direction jumped by 0.018–0.066 between neighbours here; now ≤ 0.003.
-			expect(worst).toBeLessThan(0.01);
+			for (let d = 0; d <= 30; d += 0.25) pts.push(Math.round((100 + d * ux) / q) * q, Math.round((100 + d * uy) / q) * q, 0.3);
+			const outline = inkShape({ tool: 'pen', color: '#000', width: 2, pts, nib: 'fountain' }).polygons.flat();
+			const widths = [6, 9, 12, 15, 18, 21, 24].map((at) => spreadAt(outline, 100, 100, ux, uy, at));
+			expect(Math.max(...widths) / Math.min(...widths)).toBeLessThan(1.1);
 		}
 	});
 
 	it("doesn't draw the little skid as the Pencil lands", async () => {
-		const { penOutline } = await import('../src/render');
+		const { inkShape } = await import('../src/render');
 		// Lands, skids 0.6 pt back to the left, then writes 30 pt to the right.
 		const pts = [100, 100, 0.2, 99.7, 100, 0.2, 99.4, 100.1, 0.2];
 		for (let d = 0.5; d <= 30; d += 0.5) pts.push(99.4 + d, 100.1, 0.3);
-		const outline = penOutline({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' });
-		// Drawn, the skid would reach x ≈ 99.0 (99.4 minus the nib); skipped, the round start ends ≈ 99.5.
+		const outline = inkShape({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' }).polygons.flat();
+		// Drawn, the skid would reach x ≈ 99.0 (99.4 minus the nib); skipped, the start ends ≈ 99.5.
 		expect(Math.min(...outline.map(([x]) => x))).toBeGreaterThan(99.3);
 	});
 
-	it('ends in a short point, not a long needle', async () => {
-		const { penOutline } = await import('../src/render');
+	it('ends firmly, not in a long needle', async () => {
+		const { inkShape } = await import('../src/render');
 		const pts: number[] = [];
 		for (let d = 0; d <= 30; d += 0.5) pts.push(100 + d, 100 + d, 0.3); // across the nib: thick
-		const outline = penOutline({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' });
+		const outline = inkShape({ tool: 'pen', color: '#000', width: 1.2, pts, nib: 'fountain' }).polygons.flat();
 		const u = Math.SQRT1_2;
 		const full = spreadAt(outline, 100, 100, u, u, 20);
 		// 1.2 pt before the end (a third of a millimetre on an iPad) it is still most of its width.
@@ -914,5 +938,56 @@ describe('dashed and dotted lines (format v4)', () => {
 		const p = clonePrefs({ pen: { color: '#000000', width: 1.2, dash: 'dot' }, highlighter: { color: '#ffe66d', width: 13, dash: 'zigzag' } } as never);
 		expect(p.pen.dash).toBe('dot');
 		expect(p.highlighter.dash).toBeUndefined();
+	});
+});
+
+describe('fountain nib preview', () => {
+	it('puts the nib edge across the Pencil (folded into −90°…90°)', async () => {
+		const { nibEdge } = await import('../src/render');
+		expect(nibEdge(0)).toBeCloseTo(Math.PI / 2); // Pencil pointing right → edge vertical
+		expect(nibEdge(Math.PI)).toBeCloseTo(Math.PI / 2); // pointing left: same edge
+		expect(nibEdge(Math.PI / 2)).toBeCloseTo(0); // pointing down → edge horizontal
+		expect(nibEdge(Math.PI / 4)).toBeCloseTo(-Math.PI / 4);
+		for (let a = -4; a <= 4; a += 0.37) {
+			const e = nibEdge(a);
+			expect(e).toBeGreaterThan(-Math.PI / 2 - 1e-9);
+			expect(e).toBeLessThanOrEqual(Math.PI / 2 + 1e-9);
+		}
+	});
+});
+
+describe('fountain nib that turns with the Pencil (format v5)', () => {
+	it('turns mid-stroke: along the edge a hairline, across it the full nib', async () => {
+		const { inkShape } = await import('../src/render');
+		// Straight to the right while the nib turns from flat (edge along the motion) to upright.
+		const n = 81;
+		const pts: number[] = [];
+		const nibs: number[] = [];
+		for (let i = 0; i < n; i++) {
+			pts.push(100 + i * 0.5, 100, 0.5);
+			nibs.push((Math.PI / 2) * (i / (n - 1)));
+		}
+		const outline = inkShape({ tool: 'pen', color: '#000', width: 3, pts, nib: 'fountain', nibs }).polygons.flat();
+		const height = (x: number) => {
+			const ys = outline.filter(([ox]) => Math.abs(ox - x) < 0.4).map(([, oy]) => oy);
+			return Math.max(...ys) - Math.min(...ys);
+		};
+		expect(height(103)).toBeLessThan(1); // nearly along the edge: thin
+		expect(height(137)).toBeGreaterThan(2.5); // across the edge: the nib's full length
+		expect(height(120)).toBeGreaterThan(height(103));
+		expect(height(137)).toBeGreaterThan(height(120));
+	});
+
+	it('saves the nib angle per point as v5, and drops a broken list', () => {
+		const nibs = [0.1, 0.2, 0.3];
+		const fountain: InkStroke = { ...stroke('f', [0, 0, 0.5, 1, 0, 0.5, 2, 0, 0.5]), nib: 'fountain', nibAngle: 0.2, nibs };
+		const text = serializeInk(data([['1', [fountain]]]));
+		expect(JSON.parse(text).version).toBe(5);
+		expect(parseInk(text).strokes.get('1')![0].nibs).toEqual(nibs);
+		const raw = JSON.parse(text);
+		raw.pages['1'][0].nibs = [0.1, 0.2]; // wrong length
+		const back = parseInk(JSON.stringify(raw)).strokes.get('1')![0];
+		expect(back.nibs).toBeUndefined();
+		expect(back.nibAngle).toBe(0.2); // the average still turns the nib
 	});
 });

@@ -1,6 +1,6 @@
 import { eraserHitsStroke, strokeBounds } from '../../geometry';
 import { DEFAULT_CONTRAST, InkStroke, InkTool, LineDash, newId, RemovedStroke, ShapeKind } from '../../model';
-import { drawStroke } from '../../render';
+import { drawStroke, nibEdge } from '../../render';
 import { predictAhead, TimedPoint } from '../../predict';
 import { isScribble, recognizeShape, straightLine } from '../../shapes';
 import type { EditorContext, LiveDraw, PagePoint, PageSlot, ToolHandler } from '../types';
@@ -14,6 +14,8 @@ interface LiveStroke {
 	shape?: ShapeKind;
 	nib?: 'fountain' | 'brush';
 	nibAngle?: number;
+	/** Fountain: the nib angle at each point. */
+	nibs?: number[];
 	contrast?: number;
 	opacity?: number;
 	dash?: LineDash;
@@ -34,6 +36,11 @@ function toStroke(live: LiveStroke): InkStroke {
 	else if (live.nib) {
 		stroke.nib = live.nib;
 		if (live.nibAngle !== undefined) stroke.nibAngle = live.nibAngle;
+		if (live.nibs && live.nibs.length === live.pts.length / 3) {
+			// A nib that never turned is just its angle (smaller file, same look).
+			if (new Set(live.nibs).size > 1) stroke.nibs = live.nibs;
+			else if (live.nibs.length) stroke.nibAngle = live.nibs[0];
+		}
 		if (live.contrast !== undefined) stroke.contrast = live.contrast;
 	}
 	if (live.opacity !== undefined) stroke.opacity = live.opacity;
@@ -52,6 +59,8 @@ export class InkHandler implements ToolHandler {
 	private live: LiveStroke | null = null;
 	/** Running (doubled-angle) average of the Pencil's azimuth, for the fountain nib. */
 	private az = { c: 0, s: 0, w: 0 };
+	/** The nib's current angle as a doubled-angle vector: follows the Pencil as it turns. */
+	private nibNow = { c: 1, s: 0 };
 	private startedAt = 0;
 	/** Recent samples with times, for prediction. */
 	private samples: TimedPoint[] = [];
@@ -74,10 +83,30 @@ export class InkHandler implements ToolHandler {
 		if (style.dash) this.live.dash = style.dash;
 		if (this.tool === 'pencil' && p.altitude !== undefined) this.live.tilt = [upright(p)];
 		this.az = { c: 0, s: 0, w: 0 };
+		if (this.live.nib === 'fountain' && this.ctx.followPencilAngle) {
+			// Start where the nib was last seen (hovering, or the last stroke), then follow the Pencil.
+			const start = this.ctx.startNibAngle();
+			this.nibNow = { c: Math.cos(2 * start), s: Math.sin(2 * start) };
+			this.live.nibs = [];
+		}
 		this.startedAt = performance.now();
 		this.samples = [{ x: p.x, y: p.y, t: p.t ?? performance.now() }];
 		this.trackAngle(p);
+		this.pushNib();
 		this.ctx.requestLive();
+	}
+
+	/** The nib angle at the point just added. */
+	private pushNib(): void {
+		this.live?.nibs?.push(Math.round((Math.atan2(this.nibNow.s, this.nibNow.c) / 2) * 100) / 100);
+	}
+
+	/** The fountain nib's angle at the tip right now (null when not drawing with it). */
+	nibAngle(): number | null {
+		const live = this.live;
+		if (live?.nib !== 'fountain') return null;
+		if (live.nibs?.length) return live.nibs[live.nibs.length - 1];
+		return live.nibAngle ?? null;
 	}
 
 	move(p: PagePoint): void {
@@ -100,6 +129,7 @@ export class InkHandler implements ToolHandler {
 		live.pts.push(p.x, p.y, p.pressure);
 		live.tilt?.push(upright(p));
 		this.trackAngle(p);
+		this.pushNib();
 		this.ctx.requestLive();
 	}
 
@@ -115,10 +145,16 @@ export class InkHandler implements ToolHandler {
 		this.az.c += w * Math.cos(2 * p.azimuth);
 		this.az.s += w * Math.sin(2 * p.azimuth);
 		this.az.w += w;
+		// The nib turns with the Pencil: follow its azimuth, smoothed over a few samples
+		// (more readily the more the Pencil leans; held upright its azimuth is noise).
+		const edge = nibEdge(p.azimuth);
+		const k = 0.35 * Math.min(1, w / 0.4);
+		this.nibNow = {
+			c: this.nibNow.c + (Math.cos(2 * edge) - this.nibNow.c) * k,
+			s: this.nibNow.s + (Math.sin(2 * edge) - this.nibNow.s) * k,
+		};
 		if (this.az.w < 0.3) return;
-		let edge = Math.atan2(this.az.s, this.az.c) / 2 + Math.PI / 2;
-		if (edge > Math.PI / 2) edge -= Math.PI;
-		live.nibAngle = Math.round(edge * 100) / 100;
+		live.nibAngle = Math.round(nibEdge(Math.atan2(this.az.s, this.az.c) / 2) * 100) / 100;
 	}
 
 	hold(): void {
@@ -129,6 +165,7 @@ export class InkHandler implements ToolHandler {
 		live.pts = shape.pts;
 		live.shape = shape.kind;
 		live.tilt = undefined;
+		live.nibs = undefined;
 		this.ctx.requestLive();
 	}
 
@@ -210,10 +247,12 @@ export class InkHandler implements ToolHandler {
 			// The guess is drawn as a short extension of the real stroke (never saved).
 			const pressure = live.pts[live.pts.length - 1];
 			const tilt = live.tilt;
+			const nibs = live.nibs;
 			drawn = {
 				...live,
 				pts: live.pts.concat(predicted.flatMap(([x, y]) => [x, y, pressure])),
 				tilt: tilt ? tilt.concat(predicted.map(() => tilt[tilt.length - 1])) : undefined,
+				nibs: nibs?.length ? nibs.concat(predicted.map(() => nibs[nibs.length - 1])) : nibs,
 			};
 			// If the Pencil stops, pull the guess back in.
 			window.clearTimeout(this.retractTimer);

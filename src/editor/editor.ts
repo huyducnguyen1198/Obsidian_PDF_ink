@@ -3,7 +3,7 @@ import { History } from '../history';
 import { Change, ChangeEffect, DEFAULT_CONTRAST, InkDocument, LineDash, InkStroke, insertedPageKey, InsertedPage, newId, PageTemplate, PAGE_TEMPLATES, PlacedStroke, round2 } from '../model';
 import { insertionPoint, PageEntry, pageOrder } from '../pages';
 import { EraserMode, isInkTool, Nib, PALETTES, TOOL_INFO, ToolId, ToolPrefs } from '../prefs';
-import { drawStroke, drawStrokes } from '../render';
+import { DEFAULT_NIB_ANGLE, drawStroke, drawStrokes, nibEdge } from '../render';
 import { InkStore, TextStorage } from '../store';
 import { drawTemplate, TEMPLATE_LABELS } from '../templates';
 import type { ScribbleSensitivity } from '../shapes';
@@ -221,7 +221,11 @@ export class PdfInkEditor {
 		rect: null,
 	};
 	private liveDpr = 1;
-	private hover: { slot: PageSlot; clientX: number; clientY: number } | null = null;
+	private hover: { slot: PageSlot; clientX: number; clientY: number; angles?: Angles } | null = null;
+	/** How the hovering Pencil is held (doubled-angle average of its azimuth), for the fountain nib preview. */
+	private hoverAxis: { c: number; s: number } | null = null;
+	/** The nib angle of the last fountain stroke: the preview's best guess when hover has no angle. */
+	private lastNibAngle: number | undefined;
 	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean; x: number; y: number } | null = null;
 	private fingers = new Map<number, [number, number]>();
 	private pinch: { startZoom: number; scale: number; x: number; y: number } | null = null;
@@ -322,6 +326,7 @@ export class PdfInkEditor {
 			get followPencilAngle() {
 				return settings.followPencilAngle;
 			},
+			startNibAngle: () => this.previewNibAngle(),
 			get inkPrediction() {
 				return settings.inkPrediction;
 			},
@@ -859,6 +864,12 @@ export class PdfInkEditor {
 	}
 
 	private commit(change: Change): void {
+		for (const a of change.addStrokes ?? []) {
+			const st = a.stroke;
+			if (st.nib !== 'fountain') continue;
+			const end = st.nibs?.[st.nibs.length - 1] ?? st.nibAngle;
+			if (end !== undefined) this.lastNibAngle = end;
+		}
 		const effect = this.history.commit(this.doc, change);
 		this.afterChange(effect, change);
 	}
@@ -1079,6 +1090,10 @@ export class PdfInkEditor {
 			},
 			setNib: (n) => {
 				this.setNib(n);
+				update();
+			},
+			setDash: (d) => {
+				this.setStyle({ dash: d ?? null });
 				update();
 			},
 			setEraserMode: (m) => {
@@ -1922,7 +1937,7 @@ export class PdfInkEditor {
 			if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && e.buttons === 0) {
 				const pageEl = (e.target as Element | null)?.closest?.('.pdf-ink-page') as HTMLElement | null;
 				const slot = pageEl ? this.slotMap.get(pageEl.dataset.key ?? '') : undefined;
-				this.setHover(slot ? { slot, clientX: e.clientX, clientY: e.clientY } : null);
+				this.setHover(slot ? { slot, clientX: e.clientX, clientY: e.clientY, angles: pointerAngles(e) } : null);
 			}
 			return;
 		}
@@ -1943,9 +1958,24 @@ export class PdfInkEditor {
 	private setHover(hover: PdfInkEditor['hover']): void {
 		const tool = this.effectiveTool;
 		const show = hover && (isInkTool(tool) || tool === 'eraser') ? hover : null;
+		// Track how the hovering Pencil is held; an upright Pencil's azimuth is noise.
+		const a = show?.angles;
+		if (!show) this.hoverAxis = null;
+		else if (a?.azimuth !== undefined && a.altitude !== undefined && a.altitude < Math.PI / 2 - 0.2) {
+			const c = Math.cos(2 * a.azimuth);
+			const s = Math.sin(2 * a.azimuth);
+			this.hoverAxis = this.hoverAxis ? { c: this.hoverAxis.c * 0.6 + c * 0.4, s: this.hoverAxis.s * 0.6 + s * 0.4 } : { c, s };
+		}
 		if (!show && !this.hover) return;
 		this.hover = show;
 		this.scheduleLive();
+	}
+
+	/** Where the fountain nib's edge points for the hover preview. */
+	private previewNibAngle(): number {
+		if (!this.host.settings.followPencilAngle) return DEFAULT_NIB_ANGLE;
+		if (this.hoverAxis && Math.hypot(this.hoverAxis.c, this.hoverAxis.s) > 0.3) return nibEdge(Math.atan2(this.hoverAxis.s, this.hoverAxis.c) / 2);
+		return this.lastNibAngle ?? DEFAULT_NIB_ANGLE;
 	}
 
 	private onWheel(e: WheelEvent): void {
@@ -2145,6 +2175,24 @@ export class PdfInkEditor {
 			if (L.page(t.slot)) drawStroke(ctx, t.stroke);
 		}
 
+		// Writing with the fountain pen: the nib line stays at the tip, turning with the Pencil.
+		const writing = this.active;
+		const nibNow = writing?.handler.nibAngle?.() ?? null;
+		if (writing && nibNow !== null) {
+			L.screen();
+			ctx.beginPath();
+			const x = writing.lastX - stage.left;
+			const y = writing.lastY - stage.top;
+			const half = Math.max(6, this.prefs.pen.width * this.scaleOf(writing.slot) * 0.8);
+			ctx.moveTo(x - Math.cos(nibNow) * half, y - Math.sin(nibNow) * half);
+			ctx.lineTo(x + Math.cos(nibNow) * half, y + Math.sin(nibNow) * half);
+			ctx.strokeStyle = this.prefs.pen.color;
+			ctx.lineWidth = 2;
+			ctx.lineCap = 'round';
+			ctx.globalAlpha = 0.45;
+			ctx.stroke();
+			ctx.globalAlpha = 1;
+		}
 		const hover = this.hover;
 		if (hover && !this.active) {
 			const tool = this.effectiveTool;
@@ -2152,7 +2200,21 @@ export class PdfInkEditor {
 			ctx.beginPath();
 			const x = hover.clientX - stage.left;
 			const y = hover.clientY - stage.top;
-			if (isInkTool(tool)) {
+			if (tool === 'pen' && this.prefs.pen.nib === 'fountain') {
+				// The fountain nib's edge: a short line, turned the way the nib will write
+				// (moving along it draws a hairline, across it the full width).
+				const style = this.prefs.pen;
+				const edge = this.previewNibAngle();
+				const half = Math.max(6, style.width * this.scaleOf(hover.slot) * 0.8);
+				ctx.moveTo(x - Math.cos(edge) * half, y - Math.sin(edge) * half);
+				ctx.lineTo(x + Math.cos(edge) * half, y + Math.sin(edge) * half);
+				ctx.strokeStyle = style.color;
+				ctx.lineWidth = 2;
+				ctx.lineCap = 'round';
+				ctx.globalAlpha = 0.6;
+				ctx.stroke();
+				ctx.globalAlpha = 1;
+			} else if (isInkTool(tool)) {
 				const style = this.prefs[tool];
 				const r = Math.max(1, (style.width * this.scaleOf(hover.slot)) / 2);
 				ctx.arc(x, y, r, 0, Math.PI * 2);
