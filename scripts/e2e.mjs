@@ -962,7 +962,121 @@ try {
 	await closeMenu();
 	await page.locator('.pdf-ink-toolbar').screenshot({ path: `${shots}/v8-toolbar.png` });
 
-	check(errors.length === 0, `no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
+	// --- v0.10.1: palm and hand rejection: a resting hand doesn't scroll or zoom ----
+	// Touches carry a radius (fingertip ~21 px, palm ~52 px, as iPadOS reports them).
+	// `touch` returns true when the editor blocked the browser's own scrolling.
+	await page.evaluate(() => {
+		const sc = document.querySelector('.pdf-ink-scroller');
+		const at = (id, dx, dy, r, stylus) => {
+			const b = sc.getBoundingClientRect();
+			const x = b.left + b.width / 2 + dx;
+			const y = b.top + b.height / 2 + dy;
+			return { identifier: id, clientX: x, clientY: y, radiusX: r, radiusY: r, force: stylus ? 0.5 : 0, touchType: stylus ? 'stylus' : 'direct', target: document.elementFromPoint(x, y) };
+		};
+		const live = new Map();
+		window.__touch = (type, id, dx, dy, r = 21, stylus = false) => {
+			const t = at(id, dx, dy, r, stylus);
+			if (type === 'touchend') live.delete(id);
+			else live.set(id, t);
+			const ev = new Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, 'changedTouches', { value: [t] });
+			Object.defineProperty(ev, 'touches', { value: [...live.values()] });
+			return !t.target.dispatchEvent(ev);
+		};
+		window.__gesture = (type, scale) => {
+			const ev = new Event(type, { bubbles: true, cancelable: true });
+			Object.assign(ev, { scale });
+			sc.dispatchEvent(ev);
+			return document.querySelector('.pdf-ink-pages').style.transform;
+		};
+		window.__hover = () => sc.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'pen', buttons: 0, clientX: 300, clientY: 500 }));
+	});
+	const touch = (type, id, dx, dy, r, stylus) => page.evaluate((a) => window.__touch(...a), [type, id, dx, dy, r, stylus]);
+	const gesture = (type, scale = 1) => page.evaluate((a) => window.__gesture(...a), [type, scale]);
+	const scrollTop = (v) => page.evaluate((v) => { const sc = document.querySelector('.pdf-ink-scroller'); if (v !== undefined) sc.scrollTop = v; return Math.round(sc.scrollTop); }, v);
+	const locked = () => page.evaluate(() => document.querySelector('.pdf-ink-scroller').classList.contains('is-touch-locked'));
+	const zoomNow = () => page.evaluate(() => window.__ink.editor.zoom);
+	const pencilAway = () => page.waitForTimeout(650);
+
+	await pencil(0, line(100, 700, 250, 720));
+	await settle();
+	await pencilAway();
+	await scrollTop(400);
+	check(!(await touch('touchstart', 1, 0, 0)) && !(await touch('touchmove', 1, 0, -20)), 'a fingertip still scrolls the page when the Pencil is away');
+	await scrollTop(420); // what the browser's own scrolling would have done
+	const spread = await touch('touchmove', 1, 0, -22, 52);
+	check(spread && (await scrollTop()) === 400 && (await locked()), `a touch that spreads into a palm stops scrolling and puts the page back (${await scrollTop()})`);
+	await touch('touchend', 1, 0, -22, 52);
+	check(!(await locked()), 'scrolling comes back when the hand lifts');
+
+	const inked = await count();
+	const zoom0 = await zoomNow();
+	check(await touch('touchstart', 1, 0, 0, 52), 'a palm laid on the page does not scroll');
+	check(await touch('touchstart', 2, 120, -60), 'nor does a finger that lands with it');
+	await gesture('gesturestart');
+	check((await gesture('gesturechange', 2)) === '', 'palm + finger is not a pinch: no zoom preview');
+	await gesture('gestureend', 2);
+	await touch('touchend', 2, 120, -60);
+	await touch('touchend', 1, 0, 0, 52);
+	await page.waitForTimeout(300);
+	check((await zoomNow()) === zoom0 && (await count()) === inked, 'and neither zooms nor undoes anything');
+
+	await page.evaluate(() => window.__hover());
+	check(await touch('touchstart', 1, 0, 0), 'with the Pencil hovering, a finger does not scroll');
+	await touch('touchend', 1, 0, 0);
+	await page.evaluate(() => window.__hover());
+	await touch('touchstart', 1, -40, 0);
+	await touch('touchstart', 2, 40, 0);
+	await touch('touchend', 1, -40, 0);
+	await touch('touchend', 2, 40, 0);
+	await settle();
+	check((await count()) === inked - 1, 'but a two-finger tap still undoes');
+	await page.locator('.pdf-ink-toolbar button[aria-label="Redo"]').click();
+	await settle();
+
+	// The hand settles (the page drifts 20 px), then the Pencil writes: the drift is undone.
+	await pencilAway();
+	await scrollTop(400);
+	await touch('touchstart', 1, 150, 150);
+	await scrollTop(420);
+	await touch('touchmove', 1, 150, 130);
+	await page.waitForTimeout(700);
+	await touch('touchstart', 9, -100, -50, 1, true);
+	for (let j = 1; j <= 8; j++) await touch('touchmove', 9, -100 + j * 10, -50 + j * 3, 1, true);
+	check((await scrollTop()) === 400 && (await locked()), `the Pencil landing undoes the scroll the resting hand made (${await scrollTop()})`);
+	await touch('touchend', 9, -20, -26, 1, true);
+	check(await locked(), 'scrolling stays off while the hand is still down');
+	await touch('touchend', 1, 150, 130);
+	await settle();
+	check(!(await locked()) && (await count()) === inked + 1, 'the stroke is written, and scrolling comes back when the hand lifts');
+
+	// A pinch in progress gives way to the Pencil; a pinch with no hand still zooms.
+	await pencilAway();
+	await touch('touchstart', 1, -60, 0);
+	await touch('touchstart', 2, 60, 0);
+	await gesture('gesturestart');
+	check((await gesture('gesturechange', 1.5)) !== '', 'two fingers pinch (zoom preview shows)');
+	await touch('touchstart', 9, -100, 100, 1, true);
+	check((await gesture('gesturechange', 1.7)) === '', 'the Pencil touching cancels the pinch');
+	for (let j = 1; j <= 8; j++) await touch('touchmove', 9, -100 + j * 10, 100, 1, true);
+	await touch('touchend', 9, -20, 100, 1, true);
+	await gesture('gestureend', 1.7);
+	await touch('touchend', 1, -60, 0);
+	await touch('touchend', 2, 60, 0);
+	await settle();
+	check((await zoomNow()) === zoom0 && (await count()) === inked + 2, 'no zoom, and the Pencil wrote');
+	await pencilAway();
+	await touch('touchstart', 1, -60, 0);
+	await touch('touchstart', 2, 60, 0);
+	await gesture('gesturestart');
+	await gesture('gesturechange', 1.5);
+	await gesture('gestureend', 1.5);
+	await touch('touchend', 1, -60, 0);
+	await touch('touchend', 2, 60, 0);
+	check(Math.abs((await zoomNow()) - zoom0 * 1.5) < 0.01, `a pinch with no hand still zooms (${zoom0.toFixed(2)} → ${(await zoomNow()).toFixed(2)})`);
+	await tb('button[aria-label="Fit width"]');
+
+	check(errors.length === 0,`no page errors${errors.length ? ': ' + errors.join(' | ') : ''}`);
 } catch (err) {
 	console.error(err);
 	failed++;

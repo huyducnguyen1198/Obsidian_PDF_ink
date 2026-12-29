@@ -48,6 +48,7 @@ src/editor/editor.ts       the paper: pages, rendering, wet ink (dries pixel-exa
 src/editor/toolbar.ts      toolbar: always one row; groups that don't fit go behind »
 src/editor/controls.ts     tool buttons, colour/size controls, popovers (shared by toolbar + palette)
 src/editor/sidebar.ts      page thumbnails + PDF outline
+src/editor/touch-guard.ts  palm / hand rejection: which finger touches may scroll, pinch or tap
 src/editor/pen-palette.ts  palette at 2 o'clock from the pen: follows while writing, waits on hover, hides out of range
 src/editor/scribble-pad.ts    "Practise scribble to erase" pad (also logs samples for tuning)
 src/editor/text.ts         PDF text layer (select/highlight) and links
@@ -73,7 +74,19 @@ scripts/                   build, deploy, test and screenshot scripts
 Obsidian on iPad runs in WebKit. The Apple Pencil arrives as touch events with
 `touchType === "stylus"`. Those touches are blocked from scrolling with
 `preventDefault`, so fingers keep native scrolling. On desktop, mouse and pen
-input use pointer events. See [research.md §3](research.md#3-building-an-obsidian-plugin-and-what-changes-on-ipad)
+input use pointer events.
+
+Hand rejection (`src/editor/touch-guard.ts`): a finger touch that lands while the
+Pencil is down, hovering (pen pointer events) or lifted less than 0.5 s ago gets
+`preventDefault` on `touchstart`, so WebKit never starts a scroll or pinch for it.
+A touch with a radius over 34 px (`radiusX`/`radiusY`, a palm), and anything that
+lands with it, is ignored for its whole life. When a palm appears (or a touch
+spreads into one) or the Pencil lands just after a finger began scrolling, the
+scroll (and zoom) from that gesture is undone and the scroller gets
+`.is-touch-locked` (`overflow: hidden`, which also stops a fling) until the hand
+and the Pencil lift. Safari's `gesture*` pinch only starts when no hand is down
+and the Pencil is away, and a pinch in progress is dropped if a palm or the
+Pencil lands. See [research.md §3](research.md#3-building-an-obsidian-plugin-and-what-changes-on-ipad)
 for details.
 
 ## Ink file format

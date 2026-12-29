@@ -241,6 +241,12 @@
 	-webkit-tap-highlight-color: transparent;
 }
 
+/* A palm or the Pencil's hand landed: stop a scroll or fling it started. */
+.pdf-ink-scroller.is-touch-locked {
+	overflow: hidden;
+	touch-action: none;
+}
+
 .pdf-ink-pages {
 	display: flex;
 	flex-direction: column;

@@ -12,6 +12,7 @@ import { PenPalette } from './pen-palette';
 import { OutlineItem, Sidebar } from './sidebar';
 import { isSafeUrl, loadLinks, removeTextLayer, renderTextLayer, resolveDest, textLayerSupported } from './text';
 import { Toolbar } from './toolbar';
+import { GuardAction, TouchGuard, ViewSnapshot } from './touch-guard';
 import { ERASER_RADIUS_PX, EraserHandler } from './tools/eraser';
 import { InkHandler } from './tools/ink';
 import { LaserHandler } from './tools/laser';
@@ -174,6 +175,13 @@ function isPalm(t: Touch): boolean {
 	return typeof r === 'number' && r > 30;
 }
 
+/** How big a touch is (its larger radius, CSS px), if the browser says. */
+function touchRadius(t: Touch): number | undefined {
+	const { radiusX, radiusY } = t as Touch & { radiusX?: number; radiusY?: number };
+	const r = Math.max(radiusX ?? 0, radiusY ?? 0);
+	return r > 0 ? r : undefined;
+}
+
 /**
  * A PDF with an ink layer: scrollable pages (plus pages you add), Apple Pencil /
  * mouse tools, undo/redo, zoom, thumbnails, and auto-save to a sidecar JSON file.
@@ -226,7 +234,10 @@ export class PdfInkEditor {
 	private hoverAxis: { c: number; s: number } | null = null;
 	/** The nib angle of the last fountain stroke: the preview's best guess when hover has no angle. */
 	private lastNibAngle: number | undefined;
-	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean; x: number; y: number } | null = null;
+	/** A finger tap in progress. `near`: it began close to the Pencil, so only multi-finger taps count. */
+	private tap: { start: number; max: number; pos: Map<number, [number, number]>; moved: boolean; near: boolean; x: number; y: number } | null = null;
+	/** Palm and hand rejection: which finger touches may scroll, pinch or tap. */
+	private readonly guard = new TouchGuard();
 	private fingers = new Map<number, [number, number]>();
 	private pinch: { startZoom: number; scale: number; x: number; y: number } | null = null;
 	private palette: Popover | null = null;
@@ -1752,6 +1763,7 @@ export class PdfInkEditor {
 		this.listen(el, 'pointerleave', () => this.setHover(null));
 		// Apple Pencil hover anywhere over the pages or the pen palette (iPads with hover).
 		this.listen(this.stage, 'pointermove', (e) => {
+			if (e.pointerType === 'pen') this.guard.pencilHover(performance.now());
 			if (e.pointerType === 'pen' && e.buttons === 0 && !this.active) this.penPalette.hoverAt(e.clientX, e.clientY, this.penPalette.el.contains(e.target as Node));
 		});
 		this.listen(this.stage, 'pointerleave', (e) => {
@@ -1795,9 +1807,14 @@ export class PdfInkEditor {
 	}
 
 	private onTouchStart(e: TouchEvent): void {
+		const now = performance.now();
+		this.syncGuard(e, now);
 		const stylus = Array.from(e.changedTouches).find(isStylus);
 		if (stylus) {
 			this.stylusSeen = true;
+			// The hand that holds the Pencil is on the page now: stop (and maybe undo) its scroll.
+			this.applyGuard(this.guard.pencilDown(now));
+			this.killTap();
 			if (this.prefs.tool === 'text') return; // native text selection
 			e.preventDefault();
 			e.stopPropagation();
@@ -1805,12 +1822,21 @@ export class PdfInkEditor {
 			if (!this.active) this.beginInput('touch', 'pen', stylus.identifier, stylus.clientX, stylus.clientY, pressureCurve(stylus.force), stylus.target, undefined, { ...touchAngles(stylus), t: e.timeStamp });
 			return;
 		}
-		// Finger(s). While the Pencil is writing, a resting palm must not scroll.
-		if (this.active) {
-			e.preventDefault();
+		// Finger(s): a palm, or the hand near the Pencil, must not scroll or zoom.
+		let palm = false;
+		let near = false;
+		for (const t of Array.from(e.changedTouches)) {
+			const r = this.guard.fingerDown(t.identifier, t.clientX, t.clientY, touchRadius(t), now, this.guardView);
+			this.applyGuard(r);
+			if (r.verdict === 'palm') palm = true;
+			else if (r.verdict === 'near') near = true;
+		}
+		if (palm || near) e.preventDefault();
+		if (palm) {
+			this.killTap();
 			return;
 		}
-		this.trackFingers(e, 'start');
+		this.trackFingers(e, 'start', near);
 	}
 
 	private onTouchMove(e: TouchEvent): void {
@@ -1828,10 +1854,37 @@ export class PdfInkEditor {
 			e.stopPropagation();
 			return;
 		}
+		const now = performance.now();
+		let palm = false;
+		let near = false;
+		for (const t of Array.from(e.changedTouches)) {
+			if (isStylus(t)) continue;
+			const r = this.guard.fingerMove(t.identifier, t.clientX, t.clientY, touchRadius(t), now);
+			this.applyGuard(r);
+			if (r.verdict === 'palm') palm = true;
+			else if (r.verdict === 'near') near = true;
+		}
+		if (palm || near) e.preventDefault();
+		if (palm) {
+			this.killTap();
+			return;
+		}
 		this.trackFingers(e, 'move');
 	}
 
 	private onTouchEnd(e: TouchEvent): void {
+		const now = performance.now();
+		let palm = false;
+		for (const t of Array.from(e.changedTouches)) {
+			if (isStylus(t)) {
+				if (this.guard.pencilUp(now)) this.setScrollLock(false);
+				continue;
+			}
+			const r = this.guard.fingerUp(t.identifier);
+			if (r.unlock) this.setScrollLock(false);
+			if (r.verdict === 'palm') palm = true;
+		}
+		this.syncGuard(e, now);
 		const a = this.active;
 		if (a?.source === 'touch') {
 			const t = Array.from(e.changedTouches).find((x) => x.identifier === a.id);
@@ -1847,14 +1900,60 @@ export class PdfInkEditor {
 			e.stopPropagation();
 			return;
 		}
+		if (palm) this.killTap();
 		this.trackFingers(e, 'end');
+	}
+
+	private readonly guardView = (): ViewSnapshot => ({ left: this.scroller.scrollLeft, top: this.scroller.scrollTop, zoom: this.zoom });
+
+	/** Carries out what the touch guard decided: stop scrolling, put the view back. */
+	private applyGuard(a: GuardAction): void {
+		if (a.lock) this.setScrollLock(true);
+		if (a.lock || a.undo) {
+			this.cancelPinch();
+			this.killTap();
+		}
+		if (a.undo) {
+			if (Math.abs(a.undo.zoom - this.zoom) > 1e-4) this.setZoom(a.undo.zoom);
+			this.scroller.scrollLeft = a.undo.left;
+			this.scroller.scrollTop = a.undo.top;
+		}
+	}
+
+	/** Lets the guard forget touches the browser no longer reports. */
+	private syncGuard(e: TouchEvent, now: number): void {
+		const touches = Array.from(e.touches);
+		if (this.guard.sync(touches.map((t) => t.identifier), touches.some(isStylus), now)) this.setScrollLock(false);
+	}
+
+	/** overflow: hidden stops a native scroll or fling that a hand started (keeping the position). */
+	private setScrollLock(on: boolean): void {
+		const sc = this.scroller;
+		if (sc.classList.contains('is-touch-locked') === on) return;
+		const { scrollLeft, scrollTop } = sc;
+		sc.classList.toggle('is-touch-locked', on);
+		sc.scrollLeft = scrollLeft;
+		sc.scrollTop = scrollTop;
+	}
+
+	/** The finger tap in progress, if any, is not a command after all. */
+	private killTap(): void {
+		if (this.tap) this.tap.moved = true;
+	}
+
+	/** Drops a pinch in progress without zooming (it was never applied). */
+	private cancelPinch(): void {
+		if (!this.pinch) return;
+		this.pinch = null;
+		this.pagesEl.style.transform = '';
+		this.pagesEl.style.transformOrigin = '';
 	}
 
 	/**
 	 * Finger taps: one finger = follow a link (or, if turned on, switch to the
 	 * eraser); two fingers = undo; three fingers = redo.
 	 */
-	private trackFingers(e: TouchEvent, phase: 'start' | 'move' | 'end'): void {
+	private trackFingers(e: TouchEvent, phase: 'start' | 'move' | 'end', near = false): void {
 		const now = performance.now();
 		for (const t of Array.from(e.changedTouches)) {
 			if (phase === 'end') this.fingers.delete(t.identifier);
@@ -1866,8 +1965,9 @@ export class PdfInkEditor {
 				const first = e.changedTouches[0];
 				// A tap that stops a fling scroll is not a command.
 				const flinging = now - this.lastScrollAt < 120;
-				this.tap = { start: now, max: 0, pos: new Map(), moved: flinging || isPalm(first), x: first.clientX, y: first.clientY };
+				this.tap = { start: now, max: 0, pos: new Map(), moved: flinging || isPalm(first), near, x: first.clientX, y: first.clientY };
 			}
+			if (near) this.tap.near = true;
 			for (const t of Array.from(e.changedTouches)) {
 				this.tap.pos.set(t.identifier, [t.clientX, t.clientY]);
 				if (isPalm(t)) this.tap.moved = true;
@@ -1882,7 +1982,8 @@ export class PdfInkEditor {
 			const tap = this.tap;
 			this.tap = null;
 			if (tap.moved || this.pinch || now - tap.start > TAP_MAX_MS) return;
-			if (tap.max === 1) void this.onFingerTap(tap.x, tap.y);
+			// One finger near the Pencil is more likely the hand than a tap on a link.
+			if (tap.max === 1 && !tap.near) void this.onFingerTap(tap.x, tap.y);
 			else if (tap.max === 2 && this.host.settings.twoFingerUndo) this.undo();
 			else if (tap.max === 3 && this.host.settings.twoFingerUndo) this.redo();
 		}
@@ -1918,9 +2019,13 @@ export class PdfInkEditor {
 		if (e.pointerType === 'pen' && this.stylusSeen) return;
 		if (e.pointerType === 'mouse' && (e.button !== 0 || e.metaKey || e.ctrlKey)) return;
 		if (this.active || this.prefs.tool === 'text') return;
+		if (e.pointerType === 'pen') this.applyGuard(this.guard.pencilDown(performance.now()));
 		const eraserButton = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
 		const pressure = e.pointerType === 'pen' ? pressureCurve(e.pressure) : 0.5;
-		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined, { ...pointerAngles(e), t: e.timeStamp })) return;
+		if (!this.beginInput('pointer', e.pointerType, e.pointerId, e.clientX, e.clientY, pressure, e.target, eraserButton ? 'eraser' : undefined, { ...pointerAngles(e), t: e.timeStamp })) {
+			if (e.pointerType === 'pen' && this.guard.pencilUp(performance.now())) this.setScrollLock(false);
+			return;
+		}
 		try {
 			this.scroller.setPointerCapture(e.pointerId);
 		} catch {
@@ -1952,6 +2057,7 @@ export class PdfInkEditor {
 	private onPointerUp(e: PointerEvent): void {
 		const a = this.active;
 		if (!a || a.source !== 'pointer' || e.pointerId !== a.id) return;
+		if (a.pointerType === 'pen' && this.guard.pencilUp(performance.now())) this.setScrollLock(false);
 		this.endInput();
 	}
 
@@ -1987,8 +2093,10 @@ export class PdfInkEditor {
 
 	private onGesture(e: GestureLike, phase: 'start' | 'change' | 'end'): void {
 		e.preventDefault();
-		if (this.active) return;
+		const now = performance.now();
 		if (phase === 'start') {
+			// A palm with a finger, or a hand laid down by the Pencil, is not a pinch.
+			if (this.active || !this.guard.canPinch(now, true)) return;
 			let x = 0;
 			let y = 0;
 			for (const [fx, fy] of this.fingers.values()) {
@@ -2009,6 +2117,10 @@ export class PdfInkEditor {
 		}
 		const p = this.pinch;
 		if (!p) return;
+		if (this.active || !this.guard.canPinch(now, false)) {
+			this.cancelPinch();
+			return;
+		}
 		const target = clamp(p.startZoom * e.scale, MIN_ZOOM, MAX_ZOOM);
 		p.scale = target / p.startZoom;
 		if (phase === 'change') {

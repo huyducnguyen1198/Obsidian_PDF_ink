@@ -16,7 +16,7 @@ other devices along with the rest of your vault.
 ## Features
 
 **Writing**
-- ✏️ **Apple Pencil writes, fingers scroll.** A resting palm is ignored, and **ink prediction** keeps the line right at the tip
+- ✏️ **Apple Pencil writes, fingers scroll.** Your hand can rest on the page: a palm, or fingers that land while the Pencil is down, hovering or just lifted, never scroll or zoom, and a nudge your hand gave the page as you laid it down is put back when the Pencil touches. **Ink prediction** keeps the line right at the tip
 - 🖊️ **Pen** with pressure: **ballpoint**, **fountain** (a real broad nib: the stroke is exactly what the nib sweeps, and the nib turns as you turn the Pencil, even mid-stroke; you set how dramatic the thick-and-thin is; while hovering and writing, the tip shows the nib's edge) or **brush** (press harder for a broader line)
 - ✏️ **Pencil** with a graphite grain: hold it upright for fine lines, tilt it over to shade
 - 🖍️ **Highlighter** that sits under your writing
@@ -85,7 +85,7 @@ iPad by itself. With **Obsidian Sync**, turn on *Installed community plugins* an
 
 | To… | Do this |
 |---|---|
-| Write / scroll | Apple Pencil writes, one finger scrolls |
+| Write / scroll | Apple Pencil writes, one finger scrolls. While the Pencil is down, hovering, or lifted less than half a second ago, fingers don't scroll or zoom (two- and three-finger taps still undo and redo), so rest your hand anywhere |
 | Switch tools fast | **Hold the Pencil still** on the page → tool palette at the tip |
 | Erase one thing quickly | **Tap the Pencil 3× on one spot** → the next stroke erases → lift → back to your pen. Prefer 2 taps? ✋ → *Taps for the eraser* → **Double-tap** |
 | Erase without switching | **Scribble** back and forth over it with the pen. Too hard or too easy? ✋ → Scribble sensitivity, or ⋯ → **Practise scribble to erase** |
